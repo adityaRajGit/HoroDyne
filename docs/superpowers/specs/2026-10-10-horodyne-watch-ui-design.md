@@ -83,7 +83,7 @@ Fonts generated with `lv_font_conv` from Unica One (OFL), 4 bpp:
 | `font_label` | 22 | printable ASCII + ° |
 | `font_small` | 16 | printable ASCII + ° |
 
-Icons: 2 px line icons drawn with LVGL primitives or a small icon font. Transitions ≈ 240 ms slides; apps zoom in from the grid; Low Power disables animation.
+Icons: 2 px line icons drawn with LVGL primitives or a small icon font. Transitions ≈ 240 ms slides; Low Power disables animation. Animations and their budget: [animations spec](2026-11-12-animations-design.md) (apps zooming in from the grid was dropped there: scaling a whole screen is the most expensive frame there is).
 
 ## 7. Power
 

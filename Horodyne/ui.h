@@ -12,7 +12,13 @@ enum ScreenId : uint8_t {
 // Work the UI asks the main loop to do (it may block, so the UI doesn't).
 enum UiRequest : uint8_t { REQ_NONE, REQ_SYNC, REQ_GH_SYNC, REQ_PORTAL_START, REQ_PORTAL_CANCEL, REQ_POWEROFF };
 
-void      uiSplash();                  // name, version and developer while the rest boots
+// Startup (B1): the ring of ticks and the name while the rest boots. animate = false shows the
+// static splash (Low Power Mode, low battery). uiBootOutro() slides the ring into the face's dial;
+// call uiBegin() once uiBootDone(). LVGL has to keep running (lv_timer_handler) in between.
+void      uiBoot(bool animate);
+void      uiBootOutro();
+bool      uiBootDone();
+void      uiDim(bool on);              // the screen dimmed (true) or came back: loops stop on dim (M8)
 void      uiBegin();
 ScreenId  uiCurrent();
 void      uiTick();                    // once a second: refresh the visible screen

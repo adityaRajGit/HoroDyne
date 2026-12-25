@@ -100,6 +100,16 @@
 #define BUZZER_HZ     2700        // most small passive buzzers are loudest near 2.7 kHz
 #define TIMER_RING_MS 30000UL     // the alarm beeps this long unless dismissed
 
+// ----- Motion (docs/superpowers/specs/2026-11-12-animations-design.md) -----
+// Off in Low Power Mode, on battery at or below BAT_WARN_PCT, and while the screen is dimmed.
+#define MOTION_FAST_MS     120    // touch feedback, switches
+#define MOTION_BASE_MS     240    // screen transitions, the minute roll's family
+#define MOTION_SLOW_MS     400    // rings, bars, counts
+#define MOTION_ROLL_MS     200    // face minute roll (F2)
+#define MOTION_FADE_MS     240    // faded screen changes (T2); 160 if Phase 0 shows a fade costs >= 1.5 slides
+#define MOTION_LOOP_FPS    8      // stepped loops (spinners)
+#define MOTION_LOOP_MAX_MS 10000  // a loop on battery ends itself after this long
+
 // ----- Debug -------------------------------------------------------------
 // Light sleep disconnects USB serial. Set to 1 while debugging over USB:
 // the screen still turns off, but the chip stays awake.

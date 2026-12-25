@@ -25,6 +25,7 @@
 #include "svc_activity.h"
 #include "svc_timer.h"
 #include "ui.h"
+#include "ui_motion.h"
 #include "build_info.h"
 #include <Preferences.h>
 #include <esp_task_wdt.h>
@@ -201,6 +202,7 @@ static void sleepUntilWake() {
     }
 
     imuDisarmWakeOnMotion();
+    uiDim(false);                 // before uiOnWake: its rebuild may start entry animations
     batteryUpdate(true);          // resting reading, before the backlight draws current
     clockCorrectFromRtc();
     activityUpdate();
@@ -261,6 +263,37 @@ void serialCommand(const char *line) {
     char user[40], token[128];
     lastInputMs = millis();   // someone is at the serial port: don't let the screen time out under them
     if (!strcmp(line, "ghsync")) { uiRequest(REQ_GH_SYNC); return; }
+    // "fps" or "fps <MHz>": how fast this screen can redraw, at the current or a given CPU clock.
+    // Times 20 full-screen redraws and 20 of the face's steps dial (112 x 112), then restores the clock.
+    int mhz = 0;
+    if (!strcmp(line, "fps") || sscanf(line, "fps %d", &mhz) == 1) {
+        uint32_t was = getCpuFrequencyMhz();
+        if (mhz && !setCpuFrequencyMhz(mhz)) { Serial.printf("fps: can't run at %d MHz\n", mhz); return; }
+        lv_obj_t *scr = lv_screen_active();
+        lv_refr_now(NULL);
+        uint32_t t0 = micros();
+        for (int i = 0; i < 20; i++) { lv_obj_invalidate(scr); lv_refr_now(NULL); }
+        uint32_t full = (micros() - t0) / 20;
+        lv_area_t dial = { 16, 60, 16 + 111, 60 + 111 };
+        t0 = micros();
+        for (int i = 0; i < 20; i++) { lv_obj_invalidate_area(scr, &dial); lv_refr_now(NULL); }
+        uint32_t part = (micros() - t0) / 20;
+        Serial.printf("fps: %lu MHz, full screen %lu.%lu ms (%lu fps), dial %lu.%lu ms (%lu fps)\n",
+                      (unsigned long)getCpuFrequencyMhz(), (unsigned long)(full / 1000), (unsigned long)(full % 1000 / 100),
+                      (unsigned long)(1000000 / full), (unsigned long)(part / 1000), (unsigned long)(part % 1000 / 100),
+                      (unsigned long)(1000000 / part));
+        if (mhz) setCpuFrequencyMhz(was);
+        return;
+    }
+    if (!strcmp(line, "ui")) {   // drawing cost since the last "ui" (animations spec §8)
+        uint32_t frames, us;
+        uint64_t px;
+        displayStats(frames, px, us);
+        displayStatsReset();
+        Serial.printf("ui: %lu frames, %llu px (%.1f FSE), %lu ms rendering since last\n", (unsigned long)frames,
+                      (unsigned long long)px, px / (float)(SCREEN_W * SCREEN_H), (unsigned long)(us / 1000));
+        return;
+    }
     int q;
     if (!strcmp(line, "imu")) {
         imuDebugPrint();
@@ -291,6 +324,16 @@ void serialCommand(const char *line) {
     }
 }
 
+// Start-up waits that keep LVGL drawing (the boot animation) and the watchdog fed.
+static void bootWait(uint32_t ms) {
+    uint32_t t0 = millis();
+    do {
+        lv_timer_handler();
+        esp_task_wdt_reset();
+        delay(5);
+    } while (millis() - t0 < ms);
+}
+
 // ----- Arduino entry points ------------------------------------------------------------
 void setup() {
     powerLatch();                 // first: keeps the board on when PWR is released
@@ -310,16 +353,24 @@ void setup() {
     batteryUpdate(true);
     Serial.printf("horodyne: v%s.%d built %s, reset reason %d\n", HORODYNE_VERSION, BUILD_NUMBER, BUILD_STAMP, (int)esp_reset_reason());
     displayBegin();
-    uiSplash();                   // covers the IMU setup and the 1 s RTC check below
+    bool animate = motionOn();    // not in Low Power Mode or on a low battery
+    uiBoot(animate);              // covers the IMU setup and the 1 s RTC check below
     lv_refr_now(NULL);
     displaySetBacklight(uiBrightnessPercent());
     uint32_t splashAt = millis();
 
     if (!imuBegin()) Serial.println("imu: setup failed, steps or raise may not work");
-    clockBegin();
+    clockBegin(bootWait);
     stepsRestore();
     activityUpdate();
-    while (millis() - splashAt < 1500) delay(10);
+    if (animate) {                // the ring slides into the face's dial from 1.2 s, done by about 1.5 s
+        if (millis() - splashAt < 1200) bootWait(1200 - (millis() - splashAt));
+        uiBootOutro();
+        uint32_t t0 = millis();
+        while (!uiBootDone() && millis() - t0 < 1000) bootWait(5);
+    } else if (millis() - splashAt < 1500) {
+        bootWait(1500 - (millis() - splashAt));
+    }
 
     uiBegin();
     lv_timer_handler();
@@ -396,9 +447,11 @@ void loop() {
     if (keepOn) idle = 0;
     if (state == ST_ACTIVE && idle > screenTimeoutMs()) {
         state = ST_DIM;
+        uiDim(true);              // every loop stops before the dim (M8)
         displaySetBacklight(dimPercent());
     } else if (state == ST_DIM && idle <= screenTimeoutMs()) {
         state = ST_ACTIVE;
+        uiDim(false);
         displaySetBacklight(uiBrightnessPercent());
     } else if (state == ST_DIM && idle > screenTimeoutMs() + DIM_MS) {
         sleepUntilWake();

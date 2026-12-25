@@ -57,7 +57,7 @@ void iconBolt26(lv_obj_t *p, int x, int y, uint32_t c);   // fixed 26 px (line p
 void iconRaise26(lv_obj_t *p, int x, int y, uint32_t c);
 
 // Cyberpunk line glyphs (Figma "Icon Set"): straight strokes on a 24 grid, drawn in one object.
-enum Glyph : uint8_t { G_PR, G_MERGE, G_COMMIT, G_CHECK, G_X, G_RUN, G_WAIT, G_EYE, G_GH, G_WIFI, G_REFRESH, G_TILE };
+enum Glyph : uint8_t { G_PR, G_MERGE, G_COMMIT, G_CHECK, G_X, G_RUN, G_WAIT, G_EYE, G_GH, G_WIFI, G_REFRESH, G_TILE, G_TOOLS };
 lv_obj_t *uiGlyph(lv_obj_t *parent, Glyph g, int x, int y, int size, uint32_t color);
 void      uiSetGlyph(lv_obj_t *obj, Glyph g, uint32_t color);
 

@@ -7,7 +7,9 @@ struct TzEntry { const char *label; const char *posix; };
 extern const TzEntry TZ_LIST[];
 extern const uint8_t TZ_COUNT;
 
-void clockBegin();               // sets the time zone, probes the RTC, loads time from it if valid
+// Sets the time zone, probes the RTC (about 1.1 s), loads time from it if valid. `wait` replaces
+// delay() during the probe, so the caller can keep drawing (the boot animation).
+void clockBegin(void (*wait)(uint32_t ms) = nullptr);
 void clockApplyTz();             // after settings.tzIndex changes
 bool clockValid();               // false until the time has been set once
 bool clockRtcOk();               // the PCF85063 answered and is ticking

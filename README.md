@@ -21,6 +21,7 @@
 - **GitHub on your wrist:** open and merged PRs with checks, diff size and reviews, Actions runs with job-by-job progress, and recent commits with a 14-day activity strip and your streak.
 - **Built around sleep:** the screen turns off and the chip drops into light sleep. Raising your wrist, tapping or pressing PWR wakes it. Wi-Fi only comes on for a sync every 6 hours and for GitHub refreshes.
 - **No phone app or account:** you set it up from a Wi-Fi page. Time comes from NTP, and weather comes from Open-Meteo, which needs no API key.
+- **Quick, light motion:** the steps dial fills and counts up when you look at the watch, minutes roll over, buttons respond to a press, and syncs and CI runs show they're live. It all stays inside a budget of a few full-screen redraws, and Low Power Mode (or a low battery) turns it off.
 - **3D-printable case:** OpenSCAD source and ready-to-print STLs.
 
 <table>
@@ -217,6 +218,7 @@ Serial runs at 115200 baud. Boot lines start with `horodyne:`, `imu:`, `rtc:` an
 |---|---|
 | `b` | Prints the on-battery voltage log: a reading every 10 minutes, for about 24 hours |
 | `s` | Prints step counter statistics |
+| `ui` | Prints the drawing cost since the last `ui`: frames, pixels sent, full-screen equivalents (FSE) and render time, then resets. Used to check animations against [their budget](docs/superpowers/specs/2026-11-12-animations-design.md) |
 | `ghsync` | Fetches GitHub data now |
 | `gh <username> <token>` | Saves your GitHub login |
 

@@ -1,5 +1,6 @@
 // The seven apps and the Wi-Fi setup screen.
 #include "ui_internal.h"
+#include "ui_motion.h"
 #include "svc_clock.h"
 #include "svc_settings.h"
 #include "svc_activity.h"
@@ -29,21 +30,21 @@ static lv_obj_t *aRing, *aSteps, *aGoal, *aDist, *aBars[12];
 
 static void activityRefresh() {
     char b[24];
-    fmtThousands(b, sizeof(b), activity.steps);
-    uiSetText(aSteps, b);
-    lv_arc_set_value(aRing, settings.stepGoal ? (int)(activity.steps * 1000UL / settings.stepGoal) : 0);
+    // A1: on opening, the ring sweeps, the steps count up and the bars rise one after another.
+    motionCount(aSteps, activity.steps);
+    motionArc(aRing, settings.stepGoal ? (int)(activity.steps * 1000UL / settings.stepGoal) : 0);
     fmtThousands(b, sizeof(b), settings.stepGoal);
     uiSetText(aGoal, b);
     snprintf(b, sizeof(b), "%.1f KM", activityKm());
     uiSetText(aDist, b);
     uint16_t mx = 1;
     for (int i = 0; i < 12; i++) if (activity.bins[i] > mx) mx = activity.bins[i];
+    int heights[12];
     for (int i = 0; i < 12; i++) {
-        int h = LV_MAX(2, activity.bins[i] * 40 / mx);
-        lv_obj_set_height(aBars[i], h);
-        lv_obj_set_y(aBars[i], 212 - h);
+        heights[i] = LV_MAX(2, activity.bins[i] * 40 / mx);
         lv_obj_set_style_bg_color(aBars[i], lv_color_hex(activity.bins[i] ? COL_ACTIVITY : COL_FILL), 0);
     }
+    motionBars(aBars, heights, 12, 20);   // bars stand on y = 212
 }
 
 RefreshFn buildActivity(lv_obj_t *s) {
@@ -114,7 +115,8 @@ static void batteryRefresh() {
     else                      strlcpy(b, "-- DAYS", sizeof(b));
     uiSetText(bDays, b);
     bool warn = battery.present && !battery.charging && battery.percent <= BAT_WARN_PCT;
-    lv_obj_set_width(bFill, LV_MAX(4, 236 * (battery.present ? battery.percent : 0) / 100));
+    motionEnter(bFill, motionExecWidth, 4, LV_MAX(4, 236 * (battery.present ? battery.percent : 0) / 100), MOTION_SLOW_MS);   // A2
+    if (battery.charging) motionLoop(bFill, LOOP_BREATHE, 4); else motionLoopStop(bFill);   // A2 shimmer, on USB power
     lv_obj_set_style_bg_color(bFill, lv_color_hex(warn ? COL_WARN : (battery.charging ? COL_CHARGE : COL_BATTERY)), 0);
     uiSetSwitch(bSwitch, settings.lowPower);
 }
@@ -228,7 +230,9 @@ static void timerTick(lv_timer_t *) {
     char b[8];
     snprintf(b, sizeof(b), "%02lu:%02lu", (unsigned long)(secs / 60), (unsigned long)(secs % 60));
     uiSetText(tTime, b);
-    lv_obj_set_width(tBar, LV_MAX(4, (int)(236ULL * left / (countdown.setMin * 60000UL))));
+    // Time's up: the bar is full and flashes while the alarm rings (A3), then stays still.
+    lv_obj_set_width(tBar, tBuilt == CD_DONE ? 236 : LV_MAX(4, (int)(236ULL * left / (countdown.setMin * 60000UL))));
+    if (tBuilt == CD_DONE && cdRinging()) motionLoop(tBar, LOOP_FLASH, 4); else motionLoopStop(tBar);
 }
 
 static void timerStep(lv_event_t *e) {

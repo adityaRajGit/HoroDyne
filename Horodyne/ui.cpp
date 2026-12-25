@@ -1,5 +1,6 @@
 // Navigation, the clock face, Smart Stack, Control Center, app grid and overlays.
 #include "ui_internal.h"
+#include "ui_motion.h"
 #include "svc_clock.h"
 #include "svc_settings.h"
 #include "svc_activity.h"
@@ -19,6 +20,8 @@ static RefreshFn curRefresh = nullptr;
 static lv_obj_t *hdrTime = nullptr;
 static lv_obj_t *sheet = nullptr;
 static lv_obj_t *notice = nullptr;
+static bool      entering = false;    // M3: a builder is running for real navigation or a long wake
+static bool      enterNext = false;   // the next uiGo() counts as an arrival even on the same screen
 
 static bool isApp(ScreenId id) { return id >= SCR_ACTIVITY && id <= SCR_ABOUT; }
 
@@ -27,6 +30,8 @@ void      uiRequest(UiRequest r) { pending = r; }
 UiRequest uiTakeRequest() { UiRequest r = pending; pending = REQ_NONE; return r; }
 bool      uiSyncing() { return syncing; }
 bool      uiPowerSheetOpen() { return sheet != nullptr; }
+bool      uiEntering() { return entering; }
+void      uiDim(bool on) { motionSetDimmed(on); }   // M8: loops stop the moment the screen dims
 
 uint8_t uiBrightnessPercent() {
     uint8_t b = settings.brightness;
@@ -65,10 +70,15 @@ static bool isGhSub(ScreenId id) { return id >= SCR_GH_PRS && id <= SCR_GH_COMMI
 
 void uiGo(ScreenId id, lv_screen_load_anim_t anim) {
     appsLeaving();
+    motionStopAll();   // the old screen's loops end with it
     hdrTime = nullptr;
     curRefresh = nullptr;
     lv_obj_t *s = uiScreen();
     if (id == SCR_WIFI && cur != SCR_WIFI) wifiFrom = cur;
+    // An arrival plays entry animations; a rebuild of the same screen in place (uiRefresh, a redraw
+    // after a tap) doesn't. Stack cards are the same screen id but arrive with a slide.
+    entering = enterNext || id != cur || anim != LV_SCR_LOAD_ANIM_NONE;
+    enterNext = false;
     cur = id;
     switch (id) {
         case SCR_FACE:     curRefresh = buildFace(s); break;
@@ -92,8 +102,10 @@ void uiGo(ScreenId id, lv_screen_load_anim_t anim) {
         case SCR_WIFI:     curRefresh = buildWifi(s); break;
     }
     if (curRefresh) curRefresh();
+    entering = false;
     bool animate = anim != LV_SCR_LOAD_ANIM_NONE && !settings.lowPower;
-    lv_screen_load_anim(s, animate ? anim : LV_SCR_LOAD_ANIM_NONE, animate ? 240 : 0, 0, true);
+    uint32_t ms = anim == LV_SCR_LOAD_ANIM_FADE_IN ? MOTION_FADE_MS : MOTION_BASE_MS;
+    lv_screen_load_anim(s, animate ? anim : LV_SCR_LOAD_ANIM_NONE, animate ? ms : 0, 0, true);
 }
 
 static ScreenId              laterId;
@@ -160,13 +172,60 @@ static const int DIAL = 112, TICKS = 40;   // 9 degrees per tick
 static lv_obj_t *fHour, *fMin, *fAmPm, *fSteps, *fBatt, *fWx, *fCiGlyph, *fCi, *fPrGlyph, *fPrs, *fRefresh;
 static lv_obj_t *fDone;   // orange ticks: as many as the share of the goal walked
 
+// The orange ticks for `v` of TICKS (0 hides them; a scale needs at least 2).
+static void execTicks(void *o, int32_t v) {
+    lv_obj_t *sc = (lv_obj_t *)o;
+    if (v <= 0) { lv_obj_add_flag(sc, LV_OBJ_FLAG_HIDDEN); return; }
+    if (v < 2) v = 2;
+    lv_obj_remove_flag(sc, LV_OBJ_FLAG_HIDDEN);
+    if ((int32_t)lv_scale_get_total_tick_count(sc) == v) return;   // set every second: no redraw when unchanged
+    lv_scale_set_total_tick_count(sc, v);
+    lv_scale_set_angle_range(sc, (v - 1) * 360 / TICKS);
+}
+
+// F2: a time label in its own clipped box. When the digits change on screen, the old ones slide up
+// and out while the new ones slide in. The first fill ("--" to a time) just sets the text.
+static void execRoll(void *o, int32_t v) { lv_obj_set_style_translate_y((lv_obj_t *)o, v, 0); }
+// The anim is already off LVGL's list here, so deleting its object at once is safe (an async delete
+// could outlive a screen rebuild in the same pass).
+static void rollOutDone(lv_anim_t *a) { lv_obj_delete((lv_obj_t *)a->var); }
+
+static void faceDigits(lv_obj_t *&label, const char *text) {
+    const char *was = lv_label_get_text(label);
+    if (!strcmp(was, text)) return;
+    if (!motionOn() || !strcmp(was, "--") || !strcmp(text, "--")) { lv_label_set_text(label, text); return; }
+    lv_obj_t *box = lv_obj_get_parent(label), *old = label;
+    int32_t h = lv_obj_get_style_height(box, LV_PART_MAIN);
+    label = uiLabel(box, lv_obj_get_style_text_font(old, LV_PART_MAIN), 0, 0, 0, text);
+    lv_obj_set_style_text_color(label, lv_obj_get_style_text_color(old, LV_PART_MAIN), 0);
+    lv_obj_align(label, LV_ALIGN_TOP_RIGHT, 0, 0);
+    motionValue(label, execRoll, h, 0, MOTION_ROLL_MS);
+    lv_anim_t a;
+    lv_anim_init(&a);
+    lv_anim_set_var(&a, old);
+    lv_anim_set_exec_cb(&a, execRoll);
+    lv_anim_set_values(&a, 0, -h);
+    lv_anim_set_duration(&a, MOTION_ROLL_MS);
+    lv_anim_set_path_cb(&a, lv_anim_path_ease_out);
+    lv_anim_set_completed_cb(&a, rollOutDone);
+    lv_anim_start(&a);
+}
+
+static lv_obj_t *faceTimeLabel(lv_obj_t *s, int y, uint32_t color) {
+    int h = lv_font_get_line_height(&font_vx_time);
+    lv_obj_t *box = uiBox(s, 140, y, SCREEN_W - 18 - 140, h);   // children are clipped to it
+    lv_obj_t *l = uiLabel(box, &font_vx_time, color, 0, 0, "--");
+    lv_obj_align(l, LV_ALIGN_TOP_RIGHT, 0, 0);
+    return l;
+}
+
 static void openFromFace(lv_event_t *e) {
     uiOpenApp((ScreenId)(uintptr_t)lv_event_get_user_data(e), SCR_FACE);
 }
 
 // A pill: rounded outline (or fill) around one centered label; the box around it is the tap area.
 static lv_obj_t *facePill(lv_obj_t *s, int y, ScreenId app) {
-    lv_obj_t *box = uiButton(s, 40, y, 200, 32, openFromFace, (void *)(uintptr_t)app);
+    lv_obj_t *box = uiButton(s, 58, y, 164, 32, openFromFace, (void *)(uintptr_t)app);   // clear of the tools button
     lv_obj_t *l = uiLabel(box, &font_sm_small, COL_TEXT, 0, 0, "");
     lv_obj_set_style_radius(l, LV_RADIUS_CIRCLE, 0);
     lv_obj_set_style_border_width(l, 1, 0);
@@ -206,23 +265,17 @@ static void faceRefresh() {
     if (valid) { time_t now = time(nullptr); localtime_r(&now, &t); }
     int hour12 = t.tm_hour % 12 ? t.tm_hour % 12 : 12;
     if (valid) snprintf(b, sizeof(b), "%02d", settings.h24 ? t.tm_hour : hour12); else strlcpy(b, "--", sizeof(b));
-    uiSetText(fHour, b);
+    faceDigits(fHour, b);
     uiSetText(fAmPm, !valid || settings.h24 ? "" : t.tm_hour < 12 ? "AM" : "PM");
     if (valid) snprintf(b, sizeof(b), "%02d", t.tm_min); else strlcpy(b, "--", sizeof(b));
-    uiSetText(fMin, b);
+    faceDigits(fMin, b);
 
-    fmtThousands(b, sizeof(b), activity.steps);
-    uiSetText(fSteps, b);
+    // F1: on an arrival the ticks fill and the count counts up; otherwise both are just set.
     uint32_t goal = settings.stepGoal ? settings.stepGoal : 1;
     int done = (int)LV_MIN(activity.steps * TICKS / goal, (uint32_t)TICKS);
     if (activity.steps && done < 2) done = 2;   // show the walk has started (and keep the scale >= 2 ticks)
-    if (done) {
-        lv_obj_remove_flag(fDone, LV_OBJ_FLAG_HIDDEN);
-        lv_scale_set_total_tick_count(fDone, done);
-        lv_scale_set_angle_range(fDone, (done - 1) * 360 / TICKS);
-    } else {
-        lv_obj_add_flag(fDone, LV_OBJ_FLAG_HIDDEN);
-    }
+    motionCount(fSteps, activity.steps);
+    motionEnter(fDone, execTicks, 0, done, MOTION_SLOW_MS);
 
     if (weather.valid) snprintf(b, sizeof(b), "%d°C", weather.temp); else strlcpy(b, "--°C", sizeof(b));
     uiSetText(fWx, b);
@@ -242,7 +295,11 @@ static void faceRefresh() {
     if (gh.fetchedAt) snprintf(b, sizeof(b), "%u", gh.openCount); else strlcpy(b, "-", sizeof(b));
     uiSetText(fPrs, b);
     lv_obj_set_style_text_color(fPrs, lv_color_hex(old ? COL_GREY : COL_TEXT), 0);
-    uiSetGlyph(fRefresh, syncing ? G_RUN : G_REFRESH, syncing ? COL_BATTERY : COL_SOFT);
+    // F3: the refresh glyph spins while a sync or fetch runs (static G_RUN without motion).
+    uiSetGlyph(fRefresh, syncing && !motionOn() ? G_RUN : G_REFRESH, syncing ? COL_BATTERY : COL_SOFT);
+    if (syncing) motionLoop(fRefresh, LOOP_SPIN, MOTION_LOOP_FPS); else motionLoopStop(fRefresh);
+    // F5: the CI glyph breathes while the head run is in progress.
+    if (run && run->state == GH_RUN && !old) motionLoop(fCiGlyph, LOOP_BREATHE, 6); else motionLoopStop(fCiGlyph);
 
     // Charging: an orange pill like the reference; low: red text.
     if (!battery.present)      strlcpy(b, "USB", sizeof(b));
@@ -255,10 +312,18 @@ static void faceRefresh() {
     lv_obj_set_style_bg_opa(fBatt, chg ? LV_OPA_COVER : LV_OPA_TRANSP, 0);
     lv_obj_set_style_border_width(fBatt, chg ? 0 : 1, 0);
     lv_obj_set_style_text_color(fBatt, lv_color_hex(chg ? COL_BG : low ? COL_WARN : COL_TEXT), 0);
+    if (chg) motionLoop(fBatt, LOOP_BREATHE, 4); else motionLoopStop(fBatt);   // F4, on USB power
 }
+
+static void faceToolsTap(lv_event_t *) { uiGoLater(SCR_GRID, LV_SCR_LOAD_ANIM_FADE_IN); }   // same as PWR
 
 static RefreshFn buildFace(lv_obj_t *s) {
     fBatt = facePill(s, 4, SCR_BATTERY);
+
+    // Tools: top left, above the steps dial, styled like the refresh button. Opens the app grid.
+    lv_obj_t *tb = uiButton(s, 10, 8, 44, 44, faceToolsTap, NULL);
+    uiGlyph(tb, G_TILE, 5, 5, 34, COL_LINE);
+    uiGlyph(tb, G_TOOLS, 13, 13, 18, COL_SOFT);
 
     // Steps dial: grey ticks all round, orange ones over them for the share of the goal.
     lv_obj_t *dial = uiButton(s, 16, 60, DIAL, DIAL, openFromFace, (void *)(uintptr_t)SCR_ACTIVITY);
@@ -272,12 +337,10 @@ static RefreshFn buildFace(lv_obj_t *s) {
     lv_obj_align(u, LV_ALIGN_CENTER, 0, 14);
 
     // Time: hour over minutes, right-aligned in the right half.
-    fHour = uiLabel(s, &font_vx_time, COL_FACE, 0, 0, "--");
-    lv_obj_align(fHour, LV_ALIGN_TOP_RIGHT, -18, 62);
+    fHour = faceTimeLabel(s, 62, COL_FACE);
     fAmPm = uiLabel(s, &font_vx_num, COL_FACE, 0, 0, "");   // on top of the hour, same right edge, in either font
     lv_obj_align(fAmPm, LV_ALIGN_TOP_RIGHT, -18, 62 - font_vx_num.line_height + font_vx_num.base_line);
-    fMin = uiLabel(s, &font_vx_time, COL_TEXT, 0, 0, "--");
-    lv_obj_align(fMin, LV_ALIGN_TOP_RIGHT, -18, 124);
+    fMin = faceTimeLabel(s, 124, COL_TEXT);
 
     // Bottom pill: weather | CI + open PRs, each half its own tap target, refresh button beside it.
     uiRect(s, 36, 204, 196, 28, COL_LINE, 14);
@@ -310,7 +373,7 @@ static lv_obj_t *cardText(lv_obj_t *card, int x, int y, const lv_font_t *f, uint
 static void fillCard(lv_obj_t *card, uint8_t idx, bool full) {
     char b[32];
     if (idx == 0) {
-        if (full) uiRing(card, 16, 26, 96, 13, COL_ACTIVITY, settings.stepGoal ? (int)(activity.steps * 1000UL / settings.stepGoal) : 0);
+        if (full) motionArc(uiRing(card, 16, 26, 96, 13, COL_ACTIVITY, 0), settings.stepGoal ? (int)(activity.steps * 1000UL / settings.stepGoal) : 0);
         cardText(card, full ? 128 : 20, 28, &font_small, COL_ACTIVITY, "ACTIVITY", 0);
         if (!full) return;
         fmtThousands(b, sizeof(b), activity.steps);
@@ -335,7 +398,7 @@ static void fillCard(lv_obj_t *card, uint8_t idx, bool full) {
         Glyph g = G_WAIT; uint32_t c = COL_GREY;
         if (run) ghStateGlyph(run->state, g, c);
         if (full) {
-            uiRing(card, 16, 26, 96, 13, c, run && run->jobCount ? run->jobsDone() * 1000 / run->jobCount : 0);
+            motionArc(uiRing(card, 16, 26, 96, 13, c, 0), run && run->jobCount ? run->jobsDone() * 1000 / run->jobCount : 0);
             if (run && run->jobCount) snprintf(b, sizeof(b), "%u/%u", run->jobsDone(), run->jobCount);
             else                      strlcpy(b, "--", sizeof(b));
             lv_obj_t *v = cardText(card, 16, 62, &font_label, COL_TEXT, b, 0);
@@ -407,7 +470,7 @@ static void ccButton(lv_obj_t *s, int cx, int top, CcId id, const char *label, b
     lv_obj_t *ib = uiBox(b, 27, 18, 26, 26);
     switch (id) {
         case CC_BRIGHT:  iconSun(ib, 0, 0, 26, ic); break;
-        case CC_SYNC:    iconSync(ib, 0, 0, 26, ic); break;
+        case CC_SYNC:    iconSync(ib, 0, 0, 26, ic); if (on) motionLoop(ib, LOOP_SPIN, MOTION_LOOP_FPS); break;   // U4
         case CC_TIMEOUT: iconTimer(ib, 0, 0, 26, ic); break;
         case CC_RAISE:   iconRaise26(ib, 0, 0, ic); break;
         case CC_LOW:     iconBolt26(ib, 0, 0, ic); break;
@@ -587,6 +650,7 @@ void uiOnPwr(PwrEvent e) {
 }
 
 void uiOnWake(bool backToFace) {
+    enterNext = backToFace;   // M3: a long sleep replays the face's entry; a short one doesn't
     if (backToFace && cur != SCR_FACE && cur != SCR_WIFI) {
         hideSheet();
         uiGo(SCR_FACE, LV_SCR_LOAD_ANIM_NONE);
@@ -596,7 +660,7 @@ void uiOnWake(bool backToFace) {
 }
 
 void uiRefresh() {
-    if (cur == SCR_LEVEL || cur == SCR_WIFI) { if (curRefresh) curRefresh(); return; }
+    if (cur == SCR_LEVEL || cur == SCR_WIFI) { enterNext = false; if (curRefresh) curRefresh(); return; }
     uiGo(cur, LV_SCR_LOAD_ANIM_NONE);
 }
 
@@ -615,17 +679,152 @@ void uiPortalDone(bool ok) {
     uiGo(ok ? SCR_FACE : wifiFrom, LV_SCR_LOAD_ANIM_FADE_IN);
 }
 
-void uiSplash() {
-    lv_obj_t *s = uiScreen();
-    lv_obj_t *l = uiLabel(s, &font_title, COL_TEXT, 0, 0, "HoroDyne");
-    lv_obj_align(l, LV_ALIGN_CENTER, 0, -12);
-    l = uiLabel(s, &font_small, COL_GREY, 0, 0, VERSION_TEXT);
-    lv_obj_align(l, LV_ALIGN_CENTER, 0, 30);
-    l = uiLabel(s, &font_small, COL_SOFT, 0, 0, "SENJU");
-    lv_obj_align(l, LV_ALIGN_BOTTOM_RIGHT, -22, -16);
+// ----- startup (B1) ----------------------------------------------------------------------
+// The hours turn, then settle into the face: 40 ticks appear round a ring the size of the face's
+// step dial, "HoroDyne" rises in letter by letter, and on uiBootOutro() the ring slides to the
+// dial's place while its ticks turn grey. The face then appears around it and fills (F1).
+static const int BOOT_X = (SCREEN_W - DIAL) / 2, BOOT_Y = 36;   // ring at the top
+static const int DIAL_X = 16, DIAL_Y = 60;                      // where buildFace puts the dial
+static lv_obj_t *bootRing = nullptr, *bootTicks[TICKS], *bootWords[10];
+static uint8_t   bootWordCount = 0;
+static lv_point_precise_t bootPts[TICKS][2];   // lv_line keeps a pointer to its points
+static bool      bootFinished = true;
+
+static void execBootReveal(void *, int32_t v) {
+    for (int i = 0; i < TICKS && i < v; i++)
+        if (lv_obj_has_flag(bootTicks[i], LV_OBJ_FLAG_HIDDEN)) lv_obj_remove_flag(bootTicks[i], LV_OBJ_FLAG_HIDDEN);
+}
+
+static void execBootLetter(void *o, int32_t v) {   // v 0..256: fades in while rising 10 px
+    lv_obj_set_style_opa((lv_obj_t *)o, (lv_opa_t)(v * 255 / 256), 0);
+    lv_obj_set_style_translate_y((lv_obj_t *)o, 10 - v * 10 / 256, 0);
+}
+
+static void execBootOutro(void *o, int32_t v) {    // v 0..256
+    lv_obj_set_pos((lv_obj_t *)o, BOOT_X + (DIAL_X - BOOT_X) * v / 256, BOOT_Y + (DIAL_Y - BOOT_Y) * v / 256);
+    lv_color_t c = lv_color_mix(lv_color_hex(COL_LINE), lv_color_hex(COL_FACE), (uint8_t)(v * 255 / 256));
+    for (auto t : bootTicks) lv_obj_set_style_line_color(t, c, 0);
+    for (uint8_t i = 0; i < bootWordCount; i++) lv_obj_set_style_opa(bootWords[i], (lv_opa_t)(255 - v * 255 / 256), 0);
+}
+
+static void bootOutroDone(lv_anim_t *) { bootFinished = true; }
+
+static lv_obj_t *bootFade(lv_obj_t *o, uint32_t delay) {
+    lv_anim_t a;
+    lv_anim_init(&a);
+    lv_anim_set_var(&a, o);
+    lv_anim_set_exec_cb(&a, motionExecOpa);
+    lv_anim_set_values(&a, 0, 255);
+    lv_anim_set_duration(&a, 200);
+    lv_anim_set_delay(&a, delay);
+    lv_anim_start(&a);
+    return o;
+}
+
+void uiBoot(bool animate) {
+    lv_obj_t *s = lv_obj_create(NULL);   // not uiScreen(): no swipes while booting
+    lv_obj_remove_style_all(s);
+    lv_obj_set_style_bg_color(s, lv_color_hex(COL_BG), 0);
+    lv_obj_set_style_bg_opa(s, LV_OPA_COVER, 0);
+    lv_obj_remove_flag(s, LV_OBJ_FLAG_SCROLLABLE);
+    bootRing = nullptr;
+    bootWordCount = 0;
+    bootFinished = true;
+
+    if (!animate) {   // Low Power Mode or a low battery: today's static splash
+        lv_obj_t *l = uiLabel(s, &font_title, COL_TEXT, 0, 0, "HoroDyne");
+        lv_obj_align(l, LV_ALIGN_CENTER, 0, -12);
+        l = uiLabel(s, &font_small, COL_GREY, 0, 0, VERSION_TEXT);
+        lv_obj_align(l, LV_ALIGN_CENTER, 0, 30);
+        l = uiLabel(s, &font_small, COL_SOFT, 0, 0, "SENJU");
+        lv_obj_align(l, LV_ALIGN_BOTTOM_RIGHT, -22, -16);
+        lv_screen_load(s);   // the first uiGo() deletes it
+        return;
+    }
+
+    // Ring: each tick its own small lv_line, so revealing one repaints only that tick. Same
+    // geometry as the face's lv_scale (ROUND_INNER, 9 px ticks inside a 2 px arc width).
+    bootRing = uiBox(s, BOOT_X, BOOT_Y, DIAL, DIAL);
+    const float c = DIAL / 2.0f, rOut = c - 2, rIn = rOut - 9;
+    for (int i = 0; i < TICKS; i++) {
+        float a = i * 2 * (float)M_PI / TICKS, sx = sinf(a), cy = -cosf(a);
+        int x1 = (int)lroundf(c + rOut * sx), y1 = (int)lroundf(c + rOut * cy);
+        int x2 = (int)lroundf(c + rIn * sx),  y2 = (int)lroundf(c + rIn * cy);
+        int ox = LV_MIN(x1, x2) - 1, oy = LV_MIN(y1, y2) - 1;
+        bootPts[i][0] = { x1 - ox, y1 - oy };
+        bootPts[i][1] = { x2 - ox, y2 - oy };
+        lv_obj_t *t = lv_line_create(bootRing);
+        lv_line_set_points(t, bootPts[i], 2);
+        lv_obj_set_pos(t, ox, oy);
+        lv_obj_set_style_line_width(t, 2, 0);
+        lv_obj_set_style_line_color(t, lv_color_hex(COL_FACE), 0);
+        lv_obj_remove_flag(t, LV_OBJ_FLAG_CLICKABLE);
+        lv_obj_add_flag(t, LV_OBJ_FLAG_HIDDEN);
+        bootTicks[i] = t;
+    }
+    lv_anim_t a;
+    lv_anim_init(&a);
+    lv_anim_set_var(&a, bootRing);
+    lv_anim_set_exec_cb(&a, execBootReveal);
+    lv_anim_set_values(&a, 0, TICKS);
+    lv_anim_set_duration(&a, 600);   // one tick every 15 ms, clockwise
+    lv_anim_set_path_cb(&a, lv_anim_path_linear);
+    lv_anim_start(&a);
+
+    // "HoroDyne" as 8 labels (font_title has exactly these letters), centred below the ring.
+    static const char NAME[] = "HoroDyne";
+    int w = 0;
+    for (int i = 0; NAME[i]; i++) w += lv_font_get_glyph_width(&font_title, NAME[i], NAME[i + 1]);
+    int x = (SCREEN_W - w) / 2, y = BOOT_Y + DIAL - 4;
+    for (int i = 0; NAME[i]; i++) {
+        char ch[2] = { NAME[i], 0 };
+        lv_obj_t *l = uiLabel(s, &font_title, COL_TEXT, x, y, ch);
+        x += lv_font_get_glyph_width(&font_title, NAME[i], NAME[i + 1]);
+        lv_anim_init(&a);
+        lv_anim_set_var(&a, l);
+        lv_anim_set_exec_cb(&a, execBootLetter);
+        lv_anim_set_values(&a, 0, 256);
+        lv_anim_set_duration(&a, 200);
+        lv_anim_set_delay(&a, 200 + i * 40);
+        lv_anim_set_path_cb(&a, lv_anim_path_ease_out);
+        lv_anim_start(&a);   // early apply: hidden and 10 px low until its turn
+        bootWords[bootWordCount++] = l;
+    }
+    int vy = LV_MIN(y + lv_font_get_line_height(&font_title), SCREEN_H - 34);
+    lv_obj_t *v = uiLabel(s, &font_small, COL_GREY, 0, 0, VERSION_TEXT);
+    lv_obj_align(v, LV_ALIGN_TOP_MID, 0, vy);
+    bootWords[bootWordCount++] = bootFade(v, 600);
+    lv_obj_t *dev = uiLabel(s, &font_small, COL_SOFT, 0, 0, "SENJU");
+    lv_obj_align(dev, LV_ALIGN_BOTTOM_RIGHT, -22, -16);
+    bootWords[bootWordCount++] = bootFade(dev, 600);
     lv_screen_load(s);   // the first uiGo() deletes it
 }
 
+void uiBootOutro() {
+    if (!bootRing) return;   // static splash: nothing to play
+    // Whatever the intro hadn't drawn yet (a long IMU start-up) is finished at once.
+    lv_anim_delete(bootRing, execBootReveal);
+    execBootReveal(nullptr, TICKS);
+    for (uint8_t i = 0; i < bootWordCount; i++) {
+        lv_anim_delete(bootWords[i], NULL);
+        lv_obj_set_style_translate_y(bootWords[i], 0, 0);
+    }
+    bootFinished = false;
+    lv_anim_t a;
+    lv_anim_init(&a);
+    lv_anim_set_var(&a, bootRing);
+    lv_anim_set_exec_cb(&a, execBootOutro);
+    lv_anim_set_values(&a, 0, 256);
+    lv_anim_set_duration(&a, 300);
+    lv_anim_set_path_cb(&a, lv_anim_path_ease_out);
+    lv_anim_set_completed_cb(&a, bootOutroDone);
+    lv_anim_start(&a);
+}
+
+bool uiBootDone() { return bootFinished; }
+
 void uiBegin() {
+    enterNext = true;   // the boot hands over to the face's dial fill (F1)
+    bootRing = nullptr;   // uiGo deletes the boot screen
     uiGo(SCR_FACE, LV_SCR_LOAD_ANIM_NONE);
 }

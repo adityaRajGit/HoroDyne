@@ -1,6 +1,7 @@
 // Building blocks and icons. Everything is drawn with LVGL shapes, so the
 // only typeface on the watch is Unica One.
 #include "ui_internal.h"
+#include "ui_motion.h"
 #include <math.h>
 
 static void plain(lv_obj_t *o) {
@@ -21,7 +22,7 @@ lv_obj_t *uiButton(lv_obj_t *parent, int x, int y, int w, int h, lv_event_cb_t c
     lv_obj_t *o = uiBox(parent, x, y, w, h);
     lv_obj_add_flag(o, LV_OBJ_FLAG_CLICKABLE);
     lv_obj_add_flag(o, LV_OBJ_FLAG_GESTURE_BUBBLE);   // a swipe that starts on a button still navigates
-    lv_obj_set_style_opa(o, LV_OPA_60, LV_STATE_PRESSED);
+    motionPressStyle(o, w <= 90 && h <= 90);   // U1: only small buttons shrink (M7)
     lv_obj_add_event_cb(o, cb, LV_EVENT_CLICKED, data);
     return o;
 }
@@ -99,6 +100,9 @@ lv_obj_t *uiSwitch(lv_obj_t *parent, int x, int y, bool on) {
 }
 
 void uiSetSwitch(lv_obj_t *sw, bool on) {
+    if (on == lv_obj_has_state(sw, LV_STATE_CHECKED)) return;   // called every second
+    // U2: the knob slides over MOTION_FAST_MS (lv_switch animates on a state change once drawn).
+    lv_obj_set_style_anim_duration(sw, motionOn() ? MOTION_FAST_MS : 0, 0);
     if (on) lv_obj_add_state(sw, LV_STATE_CHECKED);
     else    lv_obj_remove_state(sw, LV_STATE_CHECKED);
 }
