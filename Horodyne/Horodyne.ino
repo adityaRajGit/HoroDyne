@@ -24,6 +24,7 @@
 #include "svc_github.h"
 #include "svc_activity.h"
 #include "svc_timer.h"
+#include "svc_mouse.h"
 #include "ui.h"
 #include "ui_motion.h"
 #include "build_info.h"
@@ -47,7 +48,10 @@ static NetJob        netJob = NET_NONE;   // running, or finished and not yet pi
 static NetJob        netQueued = NET_NONE; // a scan or join waiting for the worker
 
 // ----- helpers -------------------------------------------------------------------
+static bool mouseScreen() { return uiCurrent() == SCR_MOUSE || uiCurrent() == SCR_MOUSE_SET; }
+
 static uint32_t screenTimeoutMs() {
+    if (mouseScreen()) return MOUSE_DIM_MS;
     return uiCurrent() == SCR_LEVEL ? LEVEL_TIMEOUT_MS : settings.timeoutS * 1000UL;
 }
 
@@ -115,7 +119,7 @@ static void netWorker(void *) {
 }
 
 static bool netStart(NetJob job) {
-    if (netBusy || netJob != NET_NONE || !netTask) return false;
+    if (netBusy || netJob != NET_NONE || !netTask || mouseOn()) return false;   // Bluetooth has the radio
     netJob = job;
     netBusy = true;
     uiSetSyncing(true);
@@ -132,6 +136,36 @@ static void netFinish() {
     uiSetSyncing(false);
     activityUpdate();
     uiRefresh();
+}
+
+// Bluetooth is on exactly while a Mouse screen is open, however that screen was left (back, PWR, the
+// countdown ringing), and never together with Wi-Fi: there isn't memory for both.
+static void mouseLoop(uint32_t now) {
+    static uint32_t   openedMs = 0;   // 0 = no Mouse screen
+    static MouseState shown = MOUSE_OFF;
+    static MouseHint  shownHint = MHINT_NONE;
+    if (!mouseScreen()) openedMs = 0;
+    else if (!openedMs) openedMs = now | 1;
+    if (!openedMs || !batteryRadioOk()) {
+        if (mouseOn()) mouseStop();
+    } else if (!mouseOn()) {
+        // After the screen's fade, which starting the radio would stop halfway.
+        if (now - openedMs > 350 && !netBusy && netJob == NET_NONE) mouseStart();
+    } else {
+        mouseUpdate(uiCurrent() == SCR_MOUSE);
+        // A worn watch always moves a little, so movement alone can't keep Bluetooth on for ever.
+        uint32_t idle = now - lastInputMs, still = now - mouseLastMoveMs();
+        if ((int32_t)idle > 0 && ((idle > MOUSE_CLOSE_MS && (int32_t)still > (int32_t)MOUSE_CLOSE_MS) || idle > MOUSE_CLOSE_MAX_MS)) {
+            uiOnWake(true);   // to the face, as after a long sleep
+            mouseStop();
+        }
+    }
+    MouseState st = mouseState();   // read once: the Bluetooth task can change it while the screen is drawn
+    MouseHint  h = mouseHint();
+    bool changed = st != shown || h != shownHint;
+    shown = st;
+    shownHint = h;
+    if (changed && uiCurrent() == SCR_MOUSE) uiRefresh();
 }
 
 // Low battery: warning + Low Power Mode at 10 %, safe shutdown at 3 %.
@@ -310,9 +344,14 @@ void serialCommand(const char *line) {
         Serial.printf("imu: raise to wake is %s in Settings\n", settings.raiseToWake ? "on" : "off");
         return;
     }
+    if (!strcmp(line, "mouse"))  { mouseDebugPrint(); return; }
     if (!strcmp(line, "wstat"))  { netDebugStatus(); return; }
-    bool radioCmd = !strcmp(line, "wscan") || sscanf(line, "txp %d", &q) == 1;
+    int cycles = 20;
+    bool cycle = !strcmp(line, "mcycle") || sscanf(line, "mcycle %d", &cycles) == 1;
+    bool radioCmd = cycle || !strcmp(line, "wscan") || sscanf(line, "txp %d", &q) == 1;
     if (radioCmd && netBusy)     { Serial.println("net: a sync has Wi-Fi, try again in a moment"); return; }
+    if (cycle)                   { mouseDebugCycle(cycles); return; }   // Bluetooth on and off, watching for lost memory
+    if (radioCmd && mouseOn())   { Serial.println("net: the Mouse app has the radio, leave it first"); return; }
     if (!strcmp(line, "wscan"))  { netDebugScan(); return; }
     if (sscanf(line, "txp %d", &q) == 1) { netDebugTxPower(q); return; }
     if (!strcmp(line, "s")) {
@@ -408,6 +447,8 @@ void loop() {
         if (pe != PWR_NONE) uiOnPwr(pe);
     }
 
+    mouseLoop(now);
+
     // Work the UI asked for.
     switch (uiTakeRequest()) {
         case REQ_SYNC:          netStart(NET_SYNC); break;
@@ -427,7 +468,7 @@ void loop() {
             netPortalStart();
             break;
         case REQ_PORTAL_CANCEL: netPortalStop(); break;
-        case REQ_POWEROFF:      displaySleep(); stepsSave(true); powerOff(); break;
+        case REQ_POWEROFF:      mouseStop(); displaySleep(); stepsSave(true); powerOff(); break;
         default: break;
     }
     // Never during phone setup: a job would switch HORODYNE-SETUP off.
@@ -474,7 +515,7 @@ void loop() {
         state = ST_ACTIVE;
         uiDim(false);
         displaySetBacklight(uiBrightnessPercent());
-    } else if (state == ST_DIM && idle > screenTimeoutMs() + DIM_MS) {
+    } else if (state == ST_DIM && idle > screenTimeoutMs() + DIM_MS && !mouseOn()) {   // light sleep would cut Bluetooth off
         sleepUntilWake();
     }
 

@@ -16,7 +16,8 @@
 ## Features
 
 - **Clock face:** the time with a steps dial, battery, weather, your latest CI run and your open PR count. Tap any of these to open its app.
-- **Eight apps:** Activity, Weather, Battery, Level, Timer, Stopwatch, GitHub and Settings.
+- **Nine apps:** Activity, Weather, Battery, Level, Timer, Stopwatch, GitHub, Mouse and Settings.
+- **Bluetooth mouse:** move your arm to move your computer's pointer, and click with two big buttons on the watch. See [Mouse app](#mouse-app).
 - **Smart Stack and Control Center:** swipe up for glanceable cards, or swipe down for brightness, sync, screen timeout, raise to wake, Low Power Mode and Wi-Fi.
 - **GitHub on your wrist:** open and merged PRs with checks, diff size and reviews, Actions runs with job-by-job progress, and recent commits with a 14-day activity strip and your streak.
 - **Built around sleep:** the screen turns off and the chip drops into light sleep. Raising your wrist, tapping or pressing PWR wakes it. Wi-Fi only comes on for a sync every 6 hours and for GitHub refreshes.
@@ -102,6 +103,7 @@ Time zone and 24-hour time are in Settings. The default zone is India Standard T
 | Swipe up on the face | Smart Stack |
 | Swipe down on the face | Control Center |
 | Press PWR on the face | App grid |
+| Tap the battery on the face | Battery app. It has no icon in the app grid |
 | Swipe right | Go back |
 | Press PWR in an app | Return to the face |
 | Double-press PWR | Reopen the last app |
@@ -120,6 +122,18 @@ The app shows your PRs, Actions runs and commits. It fetches data only when you 
    The Wi-Fi setup page works too, but `HORODYNE-SETUP` is an open network and the page isn't encrypted, so someone nearby could read what you type.
 
 The token is stored **unencrypted** in the watch's flash. Keep it read-only, and revoke it if you lose the watch. GitHub requests verify the server certificate against the roots in `Horodyne/gh_ca.h`.
+
+## Mouse app
+
+The watch works as a Bluetooth mouse for a computer, with nothing to install on it. The computer needs Bluetooth 4.0 or newer.
+
+1. Open Mouse from the app grid, tap **PAIR**, and add a Bluetooth device on the computer. Choose `HoroDyne`.
+2. Type the 6-digit code shown on the watch.
+3. Hold still for a moment while the watch measures the gyroscope's drift. Then turn your arm left or right, and raise or lower it, to move the pointer. Hold LEFT while you move to drag.
+
+Tap the top right corner for the options. Set **WORN ON** to your left wrist, your right wrist or your hand, because the watch works out "up" from it. The watch keeps 3 computers and reconnects to one of them whenever you open the app. If you forget them on the watch, remove HoroDyne on the computer too.
+
+Bluetooth is on only while the app is open, and the watch can't sleep then, so the battery drains faster. The app closes after 5 minutes without a touch or pointer movement, and after 30 minutes without a touch in any case. Steps aren't counted and Wi-Fi doesn't sync while it's open. Speed and smoothing are the `MOUSE_*` values in `config.h`.
 
 ## Build from source
 
@@ -211,7 +225,7 @@ The UI reads services and never touches hardware directly. The design spec is in
 
 ## Tests
 
-The battery, step-counting, timer and GitHub parsing logic run on a PC with no hardware:
+The battery, step-counting, timer, GitHub parsing, saved Wi-Fi and pointer motion logic run on a PC with no hardware:
 
 ```sh
 sh test/run_tests.sh
@@ -228,6 +242,8 @@ Serial runs at 115200 baud. Boot lines start with `horodyne:`, `imu:`, `rtc:` an
 | `b` | Prints the on-battery voltage log: a reading every 10 minutes, for about 24 hours |
 | `s` | Prints step counter statistics |
 | `ui` | Prints the drawing cost since the last `ui`: frames, pixels sent, full-screen equivalents (FSE) and render time, then resets. Used to check animations against [their budget](docs/superpowers/specs/2026-11-12-animations-design.md) |
+| `mouse` | Prints the Bluetooth mouse's state and free memory |
+| `mcycle <n>` | Switches the Bluetooth mouse on and off n times (20 if left out) and prints free memory after each, to catch leaks. Also reads the motion sensor during and after |
 | `ghsync` | Fetches GitHub data now |
 | `gh <username> <token>` | Saves your GitHub login |
 
@@ -242,6 +258,7 @@ Serial runs at 115200 baud. Boot lines start with `horodyne:`, `imu:`, `rtc:` an
 | Raise-to-wake axis | Open Level, lay the watch flat and read the log. | Set `IMU_FACE_AXIS` and `IMU_FACE_SIGN` in `config.h`. |
 | Raise-to-wake line | With `DEBUG_NO_SLEEP 0`, let the screen sleep, then lift the watch. | If it never wakes, change `IMU_WAKE_PIN` in `hal_imu.cpp`. |
 | Level direction | Tilt the right edge down. The bubble should move left. | Set `LEVEL_SWAP_XY`, `LEVEL_INV_X` and `LEVEL_INV_Y` in `config.h`. |
+| Mouse direction | Open Mouse, set **WORN ON** to IN HAND and point the top edge at the computer. Turning right moves the pointer right. | Set `IMU_RIGHT_X` and `IMU_TOP_Y` in `config.h`. |
 | Step sensor | The boot log prints `imu: accel ok, step fifo ok, motion wake ok`. | Tune the `STEP_*` values in `config.h`. |
 | Battery voltage | Compare Battery > volts with a multimeter on the cell. | Adjust `BAT_LOAD_COMP_V` or `BAT_DIVIDER` in `config.h`. |
 | Clock drift | After a sync, the log prints `clock: drift +N s`. | With no working clock chip, shorten `SYNC_EVERY_MS`. |

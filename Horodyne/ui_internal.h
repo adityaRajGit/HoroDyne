@@ -55,6 +55,7 @@ void iconGear(lv_obj_t *p, int x, int y, int s, uint32_t c);
 void iconSync(lv_obj_t *p, int x, int y, int s, uint32_t c);
 void iconTimer(lv_obj_t *p, int x, int y, int s, uint32_t c);
 void iconWifi(lv_obj_t *p, int x, int y, int s, uint32_t c);
+void iconMouse(lv_obj_t *p, int x, int y, int s, uint32_t c);
 void iconBolt26(lv_obj_t *p, int x, int y, uint32_t c);   // fixed 26 px (line points are static)
 void iconRaise26(lv_obj_t *p, int x, int y, uint32_t c);
 
@@ -68,6 +69,7 @@ void      uiSetText(lv_obj_t *label, const char *text);   // skips the redraw wh
 // ----- navigation (ui.cpp) ---------------------------------------------------
 void uiGo(ScreenId id, lv_screen_load_anim_t anim);      // only from outside LVGL events
 void uiGoLater(ScreenId id, lv_screen_load_anim_t anim); // safe inside event callbacks
+void uiBack();                                           // the same as a swipe right
 void uiRequest(UiRequest r);
 bool uiEntering();   // a builder is running for a real arrival, not a rebuild in place
 extern uint8_t uiStackIndex;
@@ -91,6 +93,8 @@ RefreshFn buildSettings(lv_obj_t *scr);
 RefreshFn buildWifi(lv_obj_t *scr);       // phone setup
 RefreshFn buildWifiList(lv_obj_t *scr);   // ui_wifi.cpp
 RefreshFn buildWifiNet(lv_obj_t *scr);
+RefreshFn buildMouse(lv_obj_t *scr);      // ui_mouse.cpp
+RefreshFn buildMouseSet(lv_obj_t *scr);
 void      appsLeaving();     // stops the fast refresh timer of Level, Timer and Stopwatch
 
 // ----- formatting shared by several screens ---------------------------------

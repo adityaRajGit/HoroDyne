@@ -66,6 +66,27 @@
 #define RAISE_COOLDOWN_MS  1500UL // ignore motion this long after a rejected wake
 #define RAISE_SETTLE_MS    400UL  // keep checking this long after motion starts: the wrist is still turning
 
+// ----- Mouse app (docs/bluetooth-mouse.md) -------------------------------
+// The chip's axes behind the screen's right and top edges: held upright, the watch reads y = +1 g.
+#define IMU_RIGHT_X        -1     // the right edge is chip -x. Pointer goes the wrong way: flip these
+#define IMU_TOP_Y          1      // the top edge is chip +y
+// Pixels per degree the arm turns, before the computer's own pointer speed setting.
+#define MOUSE_GAIN_SLOW    12.0f  // up to MOUSE_SLOW_DPS (degrees per second)
+#define MOUSE_GAIN_FAST    40.0f  // from MOUSE_FAST_DPS
+#define MOUSE_SLOW_DPS     8.0f
+#define MOUSE_FAST_DPS     120.0f
+#define MOUSE_DEAD_DPS     0.8f   // slower than this doesn't move the pointer. Creeps at rest: raise it
+#define MOUSE_SMOOTH_HZ    3.0f   // shaky when slow: lower it. Sluggish: raise it
+#define MOUSE_SMOOTH_PER_DPS 0.15f
+#define MOUSE_STILL_DPS    1.5f   // every axis within this band for MOUSE_STILL_S = at rest
+#define MOUSE_STILL_S      0.5f
+#define MOUSE_PRESS_FREEZE_S   0.20f  // the pointer holds still this long after a press...
+#define MOUSE_RELEASE_FREEZE_S 0.12f  // ...and after letting go, so a tap stays on its target
+#define MOUSE_PAIR_MS      120000UL   // visible to new computers this long
+#define MOUSE_DIM_MS       30000UL    // no touch: the screen dims, the pointer keeps working
+#define MOUSE_CLOSE_MS     300000UL   // no touch and no movement sent: the app closes
+#define MOUSE_CLOSE_MAX_MS 1800000UL  // no touch at all: closes even if a worn watch keeps moving the pointer
+
 // ----- Steps: counted in software from the IMU FIFO (svc_activity.cpp) ------
 // The QMI8658's own pedometer never counts on this board (four walk tests, 2026-10-26).
 #define IMU_ODR_HZ         31     // accel samples per second into the FIFO (128 = ~4 s)
@@ -141,4 +162,5 @@
 #define COL_TIMER     0xFF375F
 #define COL_STOPWATCH 0xBF5AF2
 #define COL_MERGED    0xA371F7   // GitHub: merged pull requests
+#define COL_MOUSE     0x0A84FF
 #define COL_FACE      0xFF5A1F   // clock face accent: steps pill and timeline card
