@@ -7,7 +7,7 @@ cd "$(dirname "$0")"
 [ -d ../.tools/msys64/ucrt64/bin ] && PATH="$(pwd)/../.tools/msys64/ucrt64/bin:$PATH"
 JSON=${ARDUINOJSON:-../.tools/user/libraries/ArduinoJson/src}
 [ -d "$JSON" ] || JSON=$HOME/Arduino/libraries/ArduinoJson/src
-for t in test_battery test_charge_offset test_activity test_github; do
+for t in test_battery test_charge_offset test_activity test_github test_wifi_store; do
     g++ -std=c++17 -Wall -Istubs -I../Horodyne -I"$JSON" -o $t.exe $t.cpp
     ./$t.exe
 done

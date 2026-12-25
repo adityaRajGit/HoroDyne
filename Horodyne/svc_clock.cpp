@@ -84,7 +84,7 @@ static void rtcSetUtc(time_t utc) {
 
 // The board test failed the RTC because its seconds never advanced. One cause
 // is simply the STOP bit (Control_1 bit 5) being set, which software can clear.
-static void rtcProbe() {
+static void rtcProbe(void (*wait)(uint32_t)) {
     uint8_t ctrl;
     if (!rtcRead(0x00, &ctrl, 1)) { Serial.println("rtc: no answer at 0x51"); return; }
     if (ctrl & 0x20) {
@@ -94,7 +94,7 @@ static void rtcProbe() {
     }
     uint8_t s1, s2;
     if (!rtcRead(0x04, &s1, 1)) return;
-    delay(1100);
+    if (wait) wait(1100); else delay(1100);
     if (!rtcRead(0x04, &s2, 1)) return;
     rtcOk = (s1 & 0x7F) != (s2 & 0x7F);
     Serial.printf("rtc: %s\n", rtcOk ? "ticking" : "not ticking, using Wi-Fi time only");
@@ -120,9 +120,9 @@ bool clockTakeJump() {
     bool j = jumped; jumped = false; return j;
 }
 
-void clockBegin() {
+void clockBegin(void (*wait)(uint32_t)) {
     clockApplyTz();
-    rtcProbe();
+    rtcProbe(wait);
     if (rtcOk) {
         time_t utc = rtcGetUtc();
         if (utc > 1700000000) {

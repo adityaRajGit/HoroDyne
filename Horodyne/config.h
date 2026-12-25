@@ -42,6 +42,8 @@
 #define BACK_TO_FACE_MS   (2UL * 60UL * 1000UL)  // asleep longer than this -> wake on the face
 #define SYNC_EVERY_MS     (6UL * 3600UL * 1000UL)
 #define SYNC_EVERY_LOW_MS (12UL * 3600UL * 1000UL)
+#define NOTIME_RETRY_MS   60000UL                // no time since the restart: retry a failed sync this soon...
+#define NOTIME_RETRIES    5                      // ...this many times, then after 1, 2 and 4 hours
 #define LONG_PRESS_MS     2000UL
 #define DOUBLE_CLICK_MS   300UL
 #define WDT_TIMEOUT_S     90UL                     // longer than the slowest sync, or a slow network reboots the watch
@@ -99,6 +101,16 @@
 // ----- Timer alarm: passive buzzer on PIN_BUZZER ---------------------------
 #define BUZZER_HZ     2700        // most small passive buzzers are loudest near 2.7 kHz
 #define TIMER_RING_MS 30000UL     // the alarm beeps this long unless dismissed
+
+// ----- Motion (docs/superpowers/specs/2026-11-12-animations-design.md) -----
+// Off in Low Power Mode, on battery at or below BAT_WARN_PCT, and while the screen is dimmed.
+#define MOTION_FAST_MS     120    // touch feedback, switches
+#define MOTION_BASE_MS     240    // screen transitions, the minute roll's family
+#define MOTION_SLOW_MS     400    // rings, bars, counts
+#define MOTION_ROLL_MS     200    // face minute roll (F2)
+#define MOTION_FADE_MS     240    // faded screen changes (T2); 160 if Phase 0 shows a fade costs >= 1.5 slides
+#define MOTION_LOOP_FPS    8      // stepped loops (spinners)
+#define MOTION_LOOP_MAX_MS 10000  // a loop on battery ends itself after this long
 
 // ----- Debug -------------------------------------------------------------
 // Light sleep disconnects USB serial. Set to 1 while debugging over USB:

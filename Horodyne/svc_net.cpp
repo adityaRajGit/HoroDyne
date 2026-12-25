@@ -2,6 +2,7 @@
 #include "svc_clock.h"
 #include "svc_settings.h"
 #include "svc_github.h"
+#include "svc_wifi_store.h"
 #include "hal_battery.h"
 #include "config.h"
 #include <WiFi.h>
@@ -11,13 +12,13 @@
 #include <WiFiManager.h>
 #include <esp_wifi.h>
 #include <esp_heap_caps.h>
+#include <esp_task_wdt.h>
 
 Weather weather = {};
 static uint32_t lastSyncMs = 0;
 static bool     lastSyncOk = false;
 static uint8_t  failCount = 0;    // failed syncs in a row
 
-static int8_t credsCached = -1;   // -1 = not checked yet
 static int8_t txQuarterDbm = WIFI_TX_QDBM;   // see config.h; "txp" over serial changes it until reboot
 
 // Call once the radio is on: the driver resets the power each time it starts.
@@ -25,16 +26,35 @@ static void applyTxPower() {
     WiFi.setTxPower((wifi_power_t)txQuarterDbm);
 }
 
-bool netHasCredentials() {
-    if (credsCached < 0) {
-        // Reading the saved network needs the Wi-Fi driver running, so only do it once.
-        WiFi.mode(WIFI_STA);
-        wifi_config_t conf;
-        credsCached = (esp_wifi_get_config(WIFI_IF_STA, &conf) == ESP_OK && conf.sta.ssid[0] != 0) ? 1 : 0;
-        WiFi.mode(WIFI_OFF);
-    }
-    return credsCached == 1;
+// The network the driver is set to. False if it can't be read; an empty name means there is none.
+static bool driverNetwork(SavedWifi &n) {
+    wifi_config_t conf;
+    if (esp_wifi_get_config(WIFI_IF_STA, &conf) != ESP_OK) return false;
+    n = {};
+    memcpy(n.ssid, conf.sta.ssid, 32);       // a full-length name or password has no final 0
+    memcpy(n.pass, conf.sta.password, 64);
+    return true;
 }
+
+void netBegin() {
+    wifiStoreLoad();
+    if (wifiStoreImported() || !batteryRadioOk()) return;   // reading the driver starts Wi-Fi: next boot, then
+    // Once: move the network older firmware kept in the driver's flash into the list.
+    WiFi.persistent(true);
+    SavedWifi n;
+    if (WiFi.mode(WIFI_STA) && driverNetwork(n)) {
+        bool ok = !n.ssid[0] || wifiStoreFind(n.ssid) >= 0 || wifiStoreAdd(n.ssid, n.pass);
+        if (ok) {
+            wifi_config_t none = {};
+            if (n.ssid[0]) esp_wifi_set_config(WIFI_IF_STA, &none);   // so that forgetting it really does
+            wifiStoreSetImported();
+        }
+        Serial.printf("net: saved network from older firmware: %s\n", !n.ssid[0] ? "none" : ok ? "imported" : "could not be saved");
+    }
+    WiFi.mode(WIFI_OFF);
+}
+
+bool netHasCredentials() { return wifiStoreCount() > 0; }
 
 uint32_t netLastSyncMs() { return lastSyncMs; }
 bool     netLastSyncOk() { return lastSyncOk; }
@@ -144,16 +164,49 @@ static bool fetchWeather() {
     return true;
 }
 
-// The one way onto Wi-Fi, so no caller can start the radio on a nearly empty cell.
-static bool connect(uint32_t timeoutMs) {
-    if (!batteryRadioOk()) return false;
+static const uint32_t JOIN_TIMEOUT_MS = 10000;   // for each network tried
+static const uint8_t  JOIN_TRIES = 3;            // networks tried in one go
+static char usedSsid[33] = "";                   // joined by the last job; netApply() moves it to the front
+
+static void radioOn() {
     batteryRadio(true);
+    WiFi.persistent(false);   // svc_wifi_store keeps the networks, not the driver
     WiFi.mode(WIFI_STA);
     applyTxPower();
-    WiFi.begin();   // credentials saved by the setup page
+}
+
+static bool tryNetwork(const SavedWifi &n) {
+    WiFi.begin(n.ssid, n.pass);
     uint32_t t0 = millis();
-    while (WiFi.status() != WL_CONNECTED && millis() - t0 < timeoutMs) delay(100);
-    return WiFi.status() == WL_CONNECTED;
+    while (WiFi.status() != WL_CONNECTED && millis() - t0 < JOIN_TIMEOUT_MS) { esp_task_wdt_reset(); delay(100); }
+    bool ok = WiFi.status() == WL_CONNECTED;
+    Serial.printf("net: '%s' %s\n", n.ssid, ok ? "joined" : "did not connect");
+    if (ok) strlcpy(usedSsid, n.ssid, sizeof(usedSsid));
+    else    { WiFi.disconnect(); delay(200); }   // the driver refuses a new network while still trying this one
+    return ok;
+}
+
+// Onto any saved network. This and netJoin() are the only ways onto Wi-Fi, and both check the
+// battery, so no caller can start the radio on a nearly empty cell.
+static bool connect() {
+    if (!batteryRadioOk() || !wifiStoreCount()) return false;
+    radioOn();
+    if (wifiStoreCount() == 1) return tryNetwork(wifiStoreAt(0));   // nothing to choose: skip the ~2 s scan
+
+    bool inRange[WIFI_SAVED_MAX] = {};
+    int found = WiFi.scanNetworks();
+    for (int i = 0; i < found; i++) {
+        int k = wifiStoreFind(WiFi.SSID(i).c_str());
+        if (k >= 0) inRange[k] = true;
+    }
+    WiFi.scanDelete();
+    uint8_t tries = 0;
+    for (uint8_t i = 0; i < wifiStoreCount() && tries < JOIN_TRIES; i++) {
+        if (!inRange[i]) continue;
+        tries++;
+        if (tryNetwork(wifiStoreAt(i))) return true;
+    }
+    return tries ? false : tryNetwork(wifiStoreAt(0));   // it may hide its name, or the scan missed it
 }
 
 static void radioOff() {
@@ -162,15 +215,8 @@ static void radioOff() {
     batteryRadio(false);
 }
 
-bool netSync() {
-    lastSyncMs = millis();
-    lastSyncOk = false;
-    if (!connect(10000)) {
-        radioOff();
-        if (failCount < 255) failCount++;
-        Serial.println("net: Wi-Fi connect failed");
-        return false;
-    }
+// Connected: time and weather, then the radio off.
+static bool syncOnline() {
     lastSyncOk = clockNtpSync();
     // Weather every sync, Low Power Mode too: Wi-Fi is already up, so it costs a few seconds.
     if (!settings.hasLocation) geocodeCity();
@@ -181,9 +227,103 @@ bool netSync() {
     return lastSyncOk;
 }
 
+bool netSync() {
+    lastSyncMs = millis();
+    lastSyncOk = false;
+    if (!connect()) {
+        radioOff();
+        if (failCount < 255) failCount++;
+        Serial.println("net: Wi-Fi connect failed");
+        return false;
+    }
+    return syncOnline();
+}
+
+// ----- networks nearby, and joining a chosen one -------------------------------
+static const uint8_t NEAR_MAX = 12;
+static NearWifi  nearNets[NEAR_MAX], foundNets[NEAR_MAX];   // shown by the UI; filled by the worker
+static uint8_t   nearCount = 0, foundCount = 0;
+static ScanState scanState = SCAN_NONE, scanResult = SCAN_NONE;
+static uint32_t  scanMs = 0;
+static SavedWifi joinTarget;
+static JoinState joinState = JOIN_NONE, joinResult = JOIN_NONE;
+
+void            netScanPrepare() { scanState = SCAN_BUSY; }
+ScanState       netScanState()   { return scanState; }
+uint32_t        netScanAgeMs()   { return millis() - scanMs; }
+uint8_t         netNearCount()   { return nearCount; }
+const NearWifi &netNearAt(uint8_t i) { return nearNets[i < NEAR_MAX ? i : 0]; }
+JoinState       netJoinState()   { return joinState; }
+void            netJoinClear()   { if (joinState != JOIN_BUSY) joinState = JOIN_NONE; }
+
+const NearWifi *netNearFind(const char *ssid) {
+    for (uint8_t i = 0; i < nearCount; i++) if (!strcmp(nearNets[i].ssid, ssid)) return &nearNets[i];
+    return nullptr;
+}
+
+void netJoinPrepare(const char *ssid) {
+    int i = wifiStoreFind(ssid);
+    joinTarget = {};
+    if (i >= 0) joinTarget = wifiStoreAt(i);
+    else        strlcpy(joinTarget.ssid, ssid, sizeof(joinTarget.ssid));
+    joinState = JOIN_BUSY;
+}
+
+const char *netJoinSsid() { return joinTarget.ssid; }
+void netScanCancel() { if (scanState == SCAN_BUSY) scanState = SCAN_NONE; }
+void netJoinCancel() { if (joinState == JOIN_BUSY) joinState = JOIN_NONE; }
+
+bool netScan() {
+    scanResult = SCAN_FAILED;
+    if (!batteryRadioOk()) return false;
+    radioOn();
+    int n = WiFi.scanNetworks();   // strongest first
+    foundCount = 0;
+    for (int i = 0; i < n && foundCount < NEAR_MAX; i++) {
+        String ssid = WiFi.SSID(i);
+        bool skip = !ssid.length();   // hides its name
+        for (uint8_t k = 0; k < foundCount; k++) if (ssid == foundNets[k].ssid) skip = true;   // second access point
+        if (skip) continue;
+        NearWifi &f = foundNets[foundCount++];
+        strlcpy(f.ssid, ssid.c_str(), sizeof(f.ssid));
+        f.rssi = WiFi.RSSI(i);
+        f.open = WiFi.encryptionType(i) == WIFI_AUTH_OPEN;
+    }
+    WiFi.scanDelete();
+    radioOff();
+    Serial.printf("net: scan found %d networks\n", n);
+    if (n >= 0) scanResult = SCAN_OK;
+    return n >= 0;
+}
+
+bool netJoin() {
+    joinResult = JOIN_FAILED;
+    if (!batteryRadioOk()) return false;
+    radioOn();
+    if (!tryNetwork(joinTarget)) { radioOff(); return false; }   // doesn't count as a failed sync
+    joinResult = JOIN_OK;
+    lastSyncMs = millis();
+    syncOnline();
+    return true;
+}
+
+void netApply() {
+    if (scanResult != SCAN_NONE) {
+        if (scanResult == SCAN_OK) { memcpy(nearNets, foundNets, sizeof(nearNets)); nearCount = foundCount; scanMs = millis(); }
+        scanState = scanResult;
+        scanResult = SCAN_NONE;
+    }
+    if (joinResult != JOIN_NONE) {
+        if (joinResult == JOIN_OK && !wifiStoreAdd(joinTarget.ssid, joinTarget.pass)) Serial.println("net: could not save the network");
+        joinState = joinResult;
+        joinResult = JOIN_NONE;
+    }
+    if (usedSsid[0]) { wifiStoreUsed(usedSsid); usedSsid[0] = 0; }
+}
+
 // Only runs when the GitHub app opens or refresh is tapped: Wi-Fi stays off otherwise.
 bool netGithubSync() {
-    if (!connect(10000)) { radioOff(); gh.error = GH_NO_WIFI; Serial.println("github: Wi-Fi connect failed"); return false; }
+    if (!connect()) { radioOff(); gh.error = GH_NO_WIFI; Serial.println("github: Wi-Fi connect failed"); return false; }
     if (!clockValid()) clockNtpSync();   // certificates can't be checked without the date
     GhError e = clockValid() ? ghFetch() : GH_FETCH_FAILED;
     gh.error = e;
@@ -199,7 +339,8 @@ static WiFiManagerParameter ghUserParam("ghuser", "GitHub username", "", 39);
 // Never echoed back to the page; left blank, the saved token stays.
 static WiFiManagerParameter ghTokenParam("ghtoken", "GitHub read-only token (blank keeps the saved one)", "", 127, "type=\"password\"");
 static const char SETUP_SSID[] = "HORODYNE-SETUP";
-static bool     portalSaved = false;
+static bool     portalSaved = false;     // joined the network typed on the page
+static bool     portalParams = false;    // page sent without a network: only the city or GitHub login
 static bool     portalStarted = false;   // between netPortalStart() and netPortalStop()
 static uint32_t portalStartMs = 0;
 
@@ -223,10 +364,17 @@ void netPortalStart() {
     if (!paramAdded) { wm.addParameter(&cityParam); wm.addParameter(&ghUserParam); wm.addParameter(&ghTokenParam); paramAdded = true; }
     wm.setConfigPortalBlocking(false);
     wm.setConfigPortalTimeout(300);
-    wm.setSaveConfigCallback([]() { portalSaved = true; });
-    portalSaved = false;
+    // Called only once the network has connected, so a mistyped password never gets saved.
+    wm.setSaveConfigCallback([]() {
+        portalSaved = true;
+        SavedWifi n;
+        if (!driverNetwork(n) || !wifiStoreAdd(n.ssid, n.pass)) Serial.println("net: could not save the network");
+    });
+    wm.setSaveParamsCallback([]() { if (!wm.server->arg("s").length()) portalParams = true; });
+    portalSaved = portalParams = false;
     portalStartMs = millis();
     batteryRadio(true);
+    WiFi.persistent(false);
     // In non-blocking mode startConfigPortal() returns false even when it works, so check the radio itself.
     wm.startConfigPortal(SETUP_SSID);
     applyTxPower();
@@ -234,6 +382,7 @@ void netPortalStart() {
         logPortal("did not start, retrying");   // once more, from the radio fully off
         if (wm.getConfigPortalActive()) wm.stopConfigPortal();
         WiFi.mode(WIFI_OFF);
+        WiFi.persistent(false);   // stopping the portal turned it on
         delay(200);
         wm.startConfigPortal(SETUP_SSID);
         applyTxPower();
@@ -244,7 +393,7 @@ void netPortalStart() {
 
 int netPortalProcess() {
     bool connected = wm.process();
-    if (connected || portalSaved) {
+    if (connected || portalSaved || portalParams) {
         const char *city = cityParam.getValue();
         if (city && city[0] && strcmp(city, settings.city) != 0) {
             strlcpy(settings.city, city, sizeof(settings.city));
@@ -260,8 +409,13 @@ int netPortalProcess() {
             strlcpy(settings.ghToken, token, sizeof(settings.ghToken));
             settingsSave();
         }
-        bool online = WiFi.status() == WL_CONNECTED || connect(10000);
-        credsCached = online ? 1 : -1;   // not online: the saved network may still work later, so look again
+        bool online = WiFi.status() == WL_CONNECTED;
+        if (!online) {   // no new network: use a saved one for the time and the new city
+            if (wm.getConfigPortalActive()) wm.stopConfigPortal();
+            WiFi.mode(WIFI_OFF);
+            online = connect();
+            netApply();
+        }
         if (online) {
             lastSyncMs = millis();
             lastSyncOk = clockNtpSync();

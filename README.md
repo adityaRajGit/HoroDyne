@@ -21,6 +21,8 @@
 - **GitHub on your wrist:** open and merged PRs with checks, diff size and reviews, Actions runs with job-by-job progress, and recent commits with a 14-day activity strip and your streak.
 - **Built around sleep:** the screen turns off and the chip drops into light sleep. Raising your wrist, tapping or pressing PWR wakes it. Wi-Fi only comes on for a sync every 6 hours and for GitHub refreshes.
 - **No phone app or account:** you set it up from a Wi-Fi page. Time comes from NTP, and weather comes from Open-Meteo, which needs no API key.
+- **Quick, light motion:** the steps dial fills and counts up when you look at the watch, minutes roll over, buttons respond to a press, and syncs and CI runs show they're live. It all stays inside a budget of a few full-screen redraws, and Low Power Mode (or a low battery) turns it off.
+- **Remembers your Wi-Fi:** up to 8 networks. The watch joins whichever is in range by itself, and you can pick, add or forget networks on the watch.
 - **3D-printable case:** OpenSCAD source and ready-to-print STLs.
 
 <table>
@@ -77,11 +79,19 @@ The full image erases your saved settings. To upgrade and keep them, flash `horo
 
 ## First boot
 
-The watch starts with `--:--` and **SET UP WI-FI**.
+The face starts with dashes and **SET UP WI-FI**.
 
-1. On the watch, open Settings > Wi-Fi Setup, or swipe down on the face and tap Wi-Fi.
+1. On the watch, swipe down on the face and tap Wi-Fi (or open Settings > Wi-Fi), then tap **ADD WITH PHONE** or your network.
 2. On your phone, join the network `HORODYNE-SETUP`.
 3. On the page that opens, pick your Wi-Fi and type your city. You can also add your GitHub username and token here, or read [GitHub app](#github-app) first.
+
+### Saved networks
+
+The watch keeps up to 8 networks through restarts and app-only updates; a ninth replaces the one unused longest. A network is saved once it has connected, so a mistyped password changes nothing. At each sync the watch joins a saved network in range, the last one used first.
+
+The Wi-Fi screen lists saved and nearby networks. Tap a saved one to connect or forget it. Tap an open one to join it, or a locked one to type its password on your phone. Connecting updates the time and weather, then Wi-Fi switches off again to save the battery. To change only the city or GitHub login, leave the network empty on the setup page.
+
+Wi-Fi passwords are stored **unencrypted** in the watch's flash. Forget your networks before you give the watch away.
 
 Time zone and 24-hour time are in Settings. The default zone is India Standard Time. Ten zones are built in, and you can add more to `TZ_LIST` in `Horodyne/svc_clock.cpp`.
 
@@ -217,6 +227,7 @@ Serial runs at 115200 baud. Boot lines start with `horodyne:`, `imu:`, `rtc:` an
 |---|---|
 | `b` | Prints the on-battery voltage log: a reading every 10 minutes, for about 24 hours |
 | `s` | Prints step counter statistics |
+| `ui` | Prints the drawing cost since the last `ui`: frames, pixels sent, full-screen equivalents (FSE) and render time, then resets. Used to check animations against [their budget](docs/superpowers/specs/2026-11-12-animations-design.md) |
 | `ghsync` | Fetches GitHub data now |
 | `gh <username> <token>` | Saves your GitHub login |
 

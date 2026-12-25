@@ -1,9 +1,11 @@
 // The seven apps and the Wi-Fi setup screen.
 #include "ui_internal.h"
+#include "ui_motion.h"
 #include "svc_clock.h"
 #include "svc_settings.h"
 #include "svc_activity.h"
 #include "svc_net.h"
+#include "svc_wifi_store.h"
 #include "hal_battery.h"
 #include "hal_display.h"
 #include "hal_imu.h"
@@ -29,21 +31,21 @@ static lv_obj_t *aRing, *aSteps, *aGoal, *aDist, *aBars[12];
 
 static void activityRefresh() {
     char b[24];
-    fmtThousands(b, sizeof(b), activity.steps);
-    uiSetText(aSteps, b);
-    lv_arc_set_value(aRing, settings.stepGoal ? (int)(activity.steps * 1000UL / settings.stepGoal) : 0);
+    // A1: on opening, the ring sweeps, the steps count up and the bars rise one after another.
+    motionCount(aSteps, activity.steps);
+    motionArc(aRing, settings.stepGoal ? (int)(activity.steps * 1000UL / settings.stepGoal) : 0);
     fmtThousands(b, sizeof(b), settings.stepGoal);
     uiSetText(aGoal, b);
     snprintf(b, sizeof(b), "%.1f KM", activityKm());
     uiSetText(aDist, b);
     uint16_t mx = 1;
     for (int i = 0; i < 12; i++) if (activity.bins[i] > mx) mx = activity.bins[i];
+    int heights[12];
     for (int i = 0; i < 12; i++) {
-        int h = LV_MAX(2, activity.bins[i] * 40 / mx);
-        lv_obj_set_height(aBars[i], h);
-        lv_obj_set_y(aBars[i], 212 - h);
+        heights[i] = LV_MAX(2, activity.bins[i] * 40 / mx);
         lv_obj_set_style_bg_color(aBars[i], lv_color_hex(activity.bins[i] ? COL_ACTIVITY : COL_FILL), 0);
     }
+    motionBars(aBars, heights, 12, 20);   // bars stand on y = 212
 }
 
 RefreshFn buildActivity(lv_obj_t *s) {
@@ -114,7 +116,8 @@ static void batteryRefresh() {
     else                      strlcpy(b, "-- DAYS", sizeof(b));
     uiSetText(bDays, b);
     bool warn = battery.present && !battery.charging && battery.percent <= BAT_WARN_PCT;
-    lv_obj_set_width(bFill, LV_MAX(4, 236 * (battery.present ? battery.percent : 0) / 100));
+    motionEnter(bFill, motionExecWidth, 4, LV_MAX(4, 236 * (battery.present ? battery.percent : 0) / 100), MOTION_SLOW_MS);   // A2
+    if (battery.charging) motionLoop(bFill, LOOP_BREATHE, 4); else motionLoopStop(bFill);   // A2 shimmer, on USB power
     lv_obj_set_style_bg_color(bFill, lv_color_hex(warn ? COL_WARN : (battery.charging ? COL_CHARGE : COL_BATTERY)), 0);
     uiSetSwitch(bSwitch, settings.lowPower);
 }
@@ -199,8 +202,7 @@ void appsLeaving() {
     wAge = nullptr;
 }
 
-// Rounded button with a centered label; returns the label.
-static lv_obj_t *pill(lv_obj_t *s, int x, int w, const char *text, uint32_t color, lv_event_cb_t cb, void *data) {
+lv_obj_t *pill(lv_obj_t *s, int x, int w, const char *text, uint32_t color, lv_event_cb_t cb, void *data) {
     lv_obj_t *b = uiButton(s, x, 172, w, 52, cb, data);
     lv_obj_set_style_bg_color(b, lv_color_hex(color), 0);
     lv_obj_set_style_bg_opa(b, LV_OPA_COVER, 0);
@@ -228,7 +230,9 @@ static void timerTick(lv_timer_t *) {
     char b[8];
     snprintf(b, sizeof(b), "%02lu:%02lu", (unsigned long)(secs / 60), (unsigned long)(secs % 60));
     uiSetText(tTime, b);
-    lv_obj_set_width(tBar, LV_MAX(4, (int)(236ULL * left / (countdown.setMin * 60000UL))));
+    // Time's up: the bar is full and flashes while the alarm rings (A3), then stays still.
+    lv_obj_set_width(tBar, tBuilt == CD_DONE ? 236 : LV_MAX(4, (int)(236ULL * left / (countdown.setMin * 60000UL))));
+    if (tBuilt == CD_DONE && cdRinging()) motionLoop(tBar, LOOP_FLASH, 4); else motionLoopStop(tBar);
 }
 
 static void timerStep(lv_event_t *e) {
@@ -321,7 +325,7 @@ RefreshFn buildStopwatch(lv_obj_t *s) {
 enum RowId : uint8_t { R_BRIGHT, R_TIMEOUT, R_RAISE, R_H24, R_TZ, R_GOAL, R_WIFI, R_CITY, R_CLOCK, R_ABOUT, R_COUNT };
 static const char *ROW_NAMES[R_COUNT] = {
     "BRIGHTNESS", "SCREEN TIMEOUT", "RAISE TO WAKE", "24-HOUR TIME", "TIME ZONE",
-    "STEP GOAL", "WI-FI SETUP", "WEATHER CITY", "CLOCK CHIP", "ABOUT"
+    "STEP GOAL", "WI-FI", "WEATHER CITY", "CLOCK CHIP", "ABOUT"
 };
 static lv_obj_t *rowValue[R_COUNT];
 static lv_obj_t *rowSwitch[R_COUNT];
@@ -338,7 +342,7 @@ static void settingsRefresh() {
             case R_TIMEOUT: snprintf(b, sizeof(b), "%u S >", settings.timeoutS); break;
             case R_TZ:      snprintf(b, sizeof(b), "%s >", TZ_LIST[settings.tzIndex < TZ_COUNT ? settings.tzIndex : 0].label); break;
             case R_GOAL:    { char g[12]; fmtThousands(g, sizeof(g), settings.stepGoal); snprintf(b, sizeof(b), "%s >", g); } break;
-            case R_WIFI:    strlcpy(b, netHasCredentials() ? "SAVED >" : "SET UP >", sizeof(b)); break;
+            case R_WIFI:    if (netHasCredentials()) snprintf(b, sizeof(b), "%u SAVED >", wifiStoreCount()); else strlcpy(b, "SET UP >", sizeof(b)); break;
             case R_CITY:    snprintf(b, sizeof(b), "%s >", settings.city[0] ? settings.city : "NOT SET"); break;
             case R_CLOCK:   strlcpy(b, clockRtcOk() ? "OK" : "NOT WORKING", sizeof(b)); break;
             default:        strlcpy(b, VERSION_TEXT " >", sizeof(b)); break;
@@ -355,7 +359,7 @@ static void rowTap(lv_event_t *e) {
         case R_H24:     settings.h24 = !settings.h24; settingsSave(); break;
         case R_TZ:      clockNextTz(); break;
         case R_GOAL:    settingsNextStepGoal(); break;
-        case R_WIFI:
+        case R_WIFI:    uiGoLater(SCR_WIFI_LIST, LV_SCR_LOAD_ANIM_FADE_IN); return;
         case R_CITY:    uiGoLater(SCR_WIFI, LV_SCR_LOAD_ANIM_FADE_IN); uiRequest(REQ_PORTAL_START); return;
         case R_ABOUT:   uiOpenApp(SCR_ABOUT, SCR_SETTINGS); return;
         default:        return;
@@ -451,7 +455,7 @@ RefreshFn buildWifi(lv_obj_t *s) {
         { &font_small, COL_GREY, 52,  "ON YOUR PHONE, JOIN THE NETWORK" },
         { &font_label, COL_TEXT, 76,  "HORODYNE-SETUP" },
         { &font_small, COL_GREY, 116, "THEN PICK YOUR WI-FI" },
-        { &font_small, COL_GREY, 136, "AND TYPE YOUR CITY" },
+        { &font_small, COL_GREY, 136, "OR JUST TYPE YOUR CITY" },
     };
     for (auto &ln : lines) {
         lv_obj_t *l = uiLabel(s, ln.f, ln.c, 0, 0, ln.t);

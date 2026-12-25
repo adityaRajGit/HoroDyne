@@ -104,8 +104,25 @@ static const uint32_t BUF_LINES = 40;
 
 // DMA: LVGL renders the next band into the other buffer while this one is sent.
 // pushImageDMA waits for the previous transfer first, so a buffer is never reused mid-send.
+// ----- Drawing cost (serial "ui", spec §8) -------------------------------------
+static uint32_t statFrames = 0, statUs = 0, refrStartUs = 0;
+static uint64_t statPx = 0;
+static bool     flushedThisCycle = false;
+
+static void refrStartCb(lv_event_t *) { refrStartUs = micros(); flushedThisCycle = false; }
+static void refrReadyCb(lv_event_t *) {
+    if (!flushedThisCycle) return;   // a cycle with nothing to redraw costs next to nothing
+    statFrames++;
+    statUs += micros() - refrStartUs;
+}
+
+void displayStats(uint32_t &frames, uint64_t &px, uint32_t &us) { frames = statFrames; px = statPx; us = statUs; }
+void displayStatsReset() { statFrames = 0; statPx = 0; statUs = 0; }
+
 static void flushCb(lv_display_t *disp, const lv_area_t *area, uint8_t *px) {
     uint32_t w = lv_area_get_width(area), h = lv_area_get_height(area);
+    statPx += (uint64_t)w * h;
+    flushedThisCycle = true;
     if (tft.getStartCount() == 0) tft.startWrite();   // keep the SPI bus between bands
     tft.pushImageDMA(area->x1, area->y1, w, h, (const lgfx::rgb565_t *)px);
     lv_display_flush_ready(disp);
@@ -129,6 +146,8 @@ void displayBegin() {
     if (!b1) { Serial.println("display: no memory for the draw buffer"); delay(100); ESP.restart(); }
     lv_display_set_buffers(disp, b1, b2, bytes, LV_DISPLAY_RENDER_MODE_PARTIAL);
     lv_display_set_flush_cb(disp, flushCb);
+    lv_display_add_event_cb(disp, refrStartCb, LV_EVENT_REFR_START, NULL);
+    lv_display_add_event_cb(disp, refrReadyCb, LV_EVENT_REFR_READY, NULL);
 
     lv_indev_t *indev = lv_indev_create();
     lv_indev_set_type(indev, LV_INDEV_TYPE_POINTER);

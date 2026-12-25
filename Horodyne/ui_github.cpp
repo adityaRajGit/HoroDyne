@@ -1,5 +1,6 @@
 // The GitHub app. Data comes from svc_github; the Figma board "Horodyne — GitHub" is the reference.
 #include "ui_internal.h"
+#include "ui_motion.h"
 #include "svc_github.h"
 #include "svc_settings.h"
 #include "svc_clock.h"
@@ -20,7 +21,10 @@ static const int8_t GL_GH[]      = { 9,22,9,17,8,15,4,13,4,3,9,6,15,6,20,3,20,13
 static const int8_t GL_WIFI[]    = { 2,9,12,3,22,9,PEN,6,13,12,9,18,13,PEN,10,17,12,16,14,17,PEN,11,20,13,20,END };
 static const int8_t GL_REFRESH[] = { 4,11,4,7,7,4,18,4,21,7,PEN,21,3,21,8,16,8,PEN,20,13,20,17,17,20,6,20,3,17,PEN,3,21,3,16,8,16,END };
 static const int8_t GL_TILE[]    = { 7,1,17,1,23,7,23,17,17,23,7,23,1,17,1,7,7,1,END };
-static const int8_t *const GLYPHS[] = { GL_PR, GL_MERGE, GL_COMMIT, GL_CHECK, GL_X, GL_RUN, GL_WAIT, GL_EYE, GL_GH, GL_WIFI, GL_REFRESH, GL_TILE };
+// Three tiles with a cut corner each and a plus: "all apps and tools".
+static const int8_t GL_TOOLS[]   = { 5,3,10,3,10,10,3,10,3,5,5,3,PEN,14,3,19,3,21,5,21,10,14,10,14,3,PEN,3,14,10,14,10,21,5,21,3,19,3,14,
+                                     PEN,18,14,18,21,PEN,14,18,21,18,END };
+static const int8_t *const GLYPHS[] = { GL_PR, GL_MERGE, GL_COMMIT, GL_CHECK, GL_X, GL_RUN, GL_WAIT, GL_EYE, GL_GH, GL_WIFI, GL_REFRESH, GL_TILE, GL_TOOLS };
 
 static void glyphDraw(lv_event_t *e) {
     lv_obj_t *o = (lv_obj_t *)lv_event_get_target(e);
@@ -326,7 +330,8 @@ RefreshFn buildGhPr(lv_obj_t *s) {
 
     uint32_t pill = tabColor();
     uiRect(s, 24, 96, tab ? 84 : 68, 26, pill, 13);
-    uiGlyph(s, tabGlyph(), 32, 102, 14, 0);
+    lv_obj_t *pg = uiGlyph(s, tabGlyph(), 32, 102, 14, 0);
+    if (tab == 1) motionEnter(pg, motionExecScale, 0, 256, 300, 0, lv_anim_path_overshoot);   // A5: the merge mark pops
     uiLabel(s, &font_small, COL_BG, 50, 101, tab == 2 ? "REVIEW" : tab ? "MERGED" : "OPEN");
     char a[8];
     ghAge(a, sizeof(a), p.when, time(nullptr));
@@ -400,7 +405,10 @@ RefreshFn buildGhRun(lv_obj_t *s) {
     for (int i = 0; i < r.jobCount; i++) {
         Glyph g; uint32_t c;
         ghStateGlyph(r.jobs[i].state, g, c);
-        uiRect(s, 24 + i * (w + 5), 64, w, 6, r.jobs[i].state == GH_NONE ? COL_FILL : c, 3);
+        lv_obj_t *bar = uiRect(s, 24 + i * (w + 5), 64, w, 6, r.jobs[i].state == GH_NONE ? COL_FILL : c, 3);
+        // A4: the job bars fill left to right; the running job's bar shimmers.
+        motionEnter(bar, motionExecWidth, 0, w, MOTION_SLOW_MS - MOTION_FAST_MS, i * MOTION_FAST_MS / n);
+        if (r.jobs[i].state == GH_RUN) motionLoop(bar, LOOP_BREATHE, 6);
     }
     if (!r.jobCount) centered(s, &font_small, COL_GREY, 110, "NO JOB DETAILS");
     lv_obj_t *l = scroller(s, 76, 160);

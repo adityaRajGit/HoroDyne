@@ -25,12 +25,13 @@
 #include "svc_activity.h"
 #include "svc_timer.h"
 #include "ui.h"
+#include "ui_motion.h"
 #include "build_info.h"
 #include <Preferences.h>
 #include <esp_task_wdt.h>
 
 enum PowerState : uint8_t { ST_ACTIVE, ST_DIM };
-enum NetJob : uint8_t { NET_NONE, NET_SYNC, NET_GITHUB };
+enum NetJob : uint8_t { NET_NONE, NET_SYNC, NET_GITHUB, NET_SCAN, NET_JOIN };
 
 static PowerState state = ST_ACTIVE;
 static uint32_t   lastInputMs = 0;
@@ -43,6 +44,7 @@ static bool       lowPowerAuto = false;   // the battery turned Low Power Mode o
 static TaskHandle_t  netTask = nullptr;
 static volatile bool netBusy = false;     // the worker owns Wi-Fi until this clears
 static NetJob        netJob = NET_NONE;   // running, or finished and not yet picked up by netFinish()
+static NetJob        netQueued = NET_NONE; // a scan or join waiting for the worker
 
 // ----- helpers -------------------------------------------------------------------
 static uint32_t screenTimeoutMs() {
@@ -56,13 +58,16 @@ static uint8_t dimPercent() {
 
 // Milliseconds until the next sync: 0 = due now, UINT32_MAX = none planned.
 static uint32_t msUntilSync() {
-    if (!batteryRadioOk() || !netHasCredentials()) return UINT32_MAX;   // battery first: the check starts Wi-Fi
+    if (!batteryRadioOk() || !netHasCredentials()) return UINT32_MAX;
     uint32_t last = netLastSyncMs();
     if (last == 0) return 0;
     uint32_t every = settings.lowPower ? SYNC_EVERY_LOW_MS : SYNC_EVERY_MS;
     if (!netLastSyncOk()) {                    // out of range: retry after 1, 2, then 4 hours
         uint8_t fails = netFailCount();
-        uint32_t retry = 3600000UL << (fails > 3 ? 2 : fails ? fails - 1 : 0);
+        bool noTime = !clockValid();           // after a restart: no clock at all until a sync works
+        if (noTime && fails > NOTIME_RETRIES) fails -= NOTIME_RETRIES;
+        uint32_t retry = noTime && netFailCount() <= NOTIME_RETRIES ? NOTIME_RETRY_MS
+                                                                   : 3600000UL << (fails > 3 ? 2 : fails ? fails - 1 : 0);
         if (retry < every) every = retry;
     }
     uint32_t since = millis() - last;
@@ -98,7 +103,12 @@ static void netWorker(void *) {
     for (;;) {
         ulTaskNotifyTake(pdTRUE, portMAX_DELAY);
         esp_task_wdt_add(NULL);
-        if (netJob == NET_GITHUB) netGithubSync(); else netSync();
+        switch (netJob) {
+            case NET_GITHUB: netGithubSync(); break;
+            case NET_SCAN:   netScan(); break;
+            case NET_JOIN:   netJoin(); break;
+            default:         netSync(); break;
+        }
         esp_task_wdt_delete(NULL);
         netBusy = false;
     }
@@ -117,6 +127,7 @@ static bool netStart(NetJob job) {
 static void netFinish() {
     if (netBusy || netJob == NET_NONE) return;
     if (netJob == NET_GITHUB) ghApply();
+    netApply();
     netJob = NET_NONE;
     uiSetSyncing(false);
     activityUpdate();
@@ -201,6 +212,7 @@ static void sleepUntilWake() {
     }
 
     imuDisarmWakeOnMotion();
+    uiDim(false);                 // before uiOnWake: its rebuild may start entry animations
     batteryUpdate(true);          // resting reading, before the backlight draws current
     clockCorrectFromRtc();
     activityUpdate();
@@ -261,6 +273,37 @@ void serialCommand(const char *line) {
     char user[40], token[128];
     lastInputMs = millis();   // someone is at the serial port: don't let the screen time out under them
     if (!strcmp(line, "ghsync")) { uiRequest(REQ_GH_SYNC); return; }
+    // "fps" or "fps <MHz>": how fast this screen can redraw, at the current or a given CPU clock.
+    // Times 20 full-screen redraws and 20 of the face's steps dial (112 x 112), then restores the clock.
+    int mhz = 0;
+    if (!strcmp(line, "fps") || sscanf(line, "fps %d", &mhz) == 1) {
+        uint32_t was = getCpuFrequencyMhz();
+        if (mhz && !setCpuFrequencyMhz(mhz)) { Serial.printf("fps: can't run at %d MHz\n", mhz); return; }
+        lv_obj_t *scr = lv_screen_active();
+        lv_refr_now(NULL);
+        uint32_t t0 = micros();
+        for (int i = 0; i < 20; i++) { lv_obj_invalidate(scr); lv_refr_now(NULL); }
+        uint32_t full = (micros() - t0) / 20;
+        lv_area_t dial = { 16, 60, 16 + 111, 60 + 111 };
+        t0 = micros();
+        for (int i = 0; i < 20; i++) { lv_obj_invalidate_area(scr, &dial); lv_refr_now(NULL); }
+        uint32_t part = (micros() - t0) / 20;
+        Serial.printf("fps: %lu MHz, full screen %lu.%lu ms (%lu fps), dial %lu.%lu ms (%lu fps)\n",
+                      (unsigned long)getCpuFrequencyMhz(), (unsigned long)(full / 1000), (unsigned long)(full % 1000 / 100),
+                      (unsigned long)(1000000 / full), (unsigned long)(part / 1000), (unsigned long)(part % 1000 / 100),
+                      (unsigned long)(1000000 / part));
+        if (mhz) setCpuFrequencyMhz(was);
+        return;
+    }
+    if (!strcmp(line, "ui")) {   // drawing cost since the last "ui" (animations spec §8)
+        uint32_t frames, us;
+        uint64_t px;
+        displayStats(frames, px, us);
+        displayStatsReset();
+        Serial.printf("ui: %lu frames, %llu px (%.1f FSE), %lu ms rendering since last\n", (unsigned long)frames,
+                      (unsigned long long)px, px / (float)(SCREEN_W * SCREEN_H), (unsigned long)(us / 1000));
+        return;
+    }
     int q;
     if (!strcmp(line, "imu")) {
         imuDebugPrint();
@@ -291,6 +334,16 @@ void serialCommand(const char *line) {
     }
 }
 
+// Start-up waits that keep LVGL drawing (the boot animation) and the watchdog fed.
+static void bootWait(uint32_t ms) {
+    uint32_t t0 = millis();
+    do {
+        lv_timer_handler();
+        esp_task_wdt_reset();
+        delay(5);
+    } while (millis() - t0 < ms);
+}
+
 // ----- Arduino entry points ------------------------------------------------------------
 void setup() {
     powerLatch();                 // first: keeps the board on when PWR is released
@@ -310,23 +363,32 @@ void setup() {
     batteryUpdate(true);
     Serial.printf("horodyne: v%s.%d built %s, reset reason %d\n", HORODYNE_VERSION, BUILD_NUMBER, BUILD_STAMP, (int)esp_reset_reason());
     displayBegin();
-    uiSplash();                   // covers the IMU setup and the 1 s RTC check below
+    bool animate = motionOn();    // not in Low Power Mode or on a low battery
+    uiBoot(animate);              // covers the IMU setup and the 1 s RTC check below
     lv_refr_now(NULL);
     displaySetBacklight(uiBrightnessPercent());
     uint32_t splashAt = millis();
 
     if (!imuBegin()) Serial.println("imu: setup failed, steps or raise may not work");
-    clockBegin();
+    clockBegin(bootWait);
     stepsRestore();
     activityUpdate();
-    while (millis() - splashAt < 1500) delay(10);
+    if (animate) {                // the ring slides into the face's dial from 1.2 s, done by about 1.5 s
+        if (millis() - splashAt < 1200) bootWait(1200 - (millis() - splashAt));
+        uiBootOutro();
+        uint32_t t0 = millis();
+        while (!uiBootDone() && millis() - t0 < 1000) bootWait(5);
+    } else if (millis() - splashAt < 1500) {
+        bootWait(1500 - (millis() - splashAt));
+    }
 
+    netBegin();                   // before the face: it says whether Wi-Fi is set up
     uiBegin();
     lv_timer_handler();
     lv_refr_now(NULL);
 
     xTaskCreatePinnedToCore(netWorker, "net", 16384, NULL, 1, &netTask, 0);
-    if (batteryRadioOk() && netHasCredentials()) netStart(NET_SYNC);   // battery first: the check starts Wi-Fi
+    if (batteryRadioOk() && netHasCredentials()) netStart(NET_SYNC);
     lastInputMs = millis();
 }
 
@@ -350,7 +412,15 @@ void loop() {
     switch (uiTakeRequest()) {
         case REQ_SYNC:          netStart(NET_SYNC); break;
         case REQ_GH_SYNC:       if (netStart(NET_GITHUB)) uiRefresh(); break;
+        case REQ_WIFI_SCAN:     if (netQueued == NET_NONE && netScanState() != SCAN_BUSY) { netScanPrepare(); netQueued = NET_SCAN; } break;
+        case REQ_WIFI_JOIN:     // the user chose a network: goes before a scan that hasn't started
+            if (netQueued == NET_SCAN) netScanCancel();
+            netQueued = NET_JOIN;
+            break;
         case REQ_PORTAL_START:
+            if (netQueued == NET_SCAN) netScanCancel();
+            if (netQueued == NET_JOIN) netJoinCancel();
+            netQueued = NET_NONE;
             // ponytail: holds the loop until the job ends (seconds); the portal needs Wi-Fi to itself.
             while (netBusy) { esp_task_wdt_reset(); delay(50); }
             netFinish();
@@ -360,6 +430,8 @@ void loop() {
         case REQ_POWEROFF:      displaySleep(); stepsSave(true); powerOff(); break;
         default: break;
     }
+    // Never during phone setup: a job would switch HORODYNE-SETUP off.
+    if (netQueued != NET_NONE && uiCurrent() != SCR_WIFI && netStart(netQueued)) { netQueued = NET_NONE; uiRefresh(); }
     if (uiCurrent() == SCR_WIFI) {
         int r = netPortalProcess();
         if (r != 0) uiPortalDone(r > 0);
@@ -391,14 +463,16 @@ void loop() {
     if (took > 50) Serial.printf("lag: loop %lu ms on screen %d\n", (unsigned long)took, (int)uiCurrent());
 
     // Screen timeout.
-    bool keepOn = uiPowerSheetOpen() || uiCurrent() == SCR_WIFI || cdRinging();
+    bool keepOn = uiPowerSheetOpen() || uiCurrent() == SCR_WIFI || netJoinState() == JOIN_BUSY || cdRinging();
     uint32_t idle = millis() - lastInputMs;   // not now: lastInputMs can be newer than the start of this pass
     if (keepOn) idle = 0;
     if (state == ST_ACTIVE && idle > screenTimeoutMs()) {
         state = ST_DIM;
+        uiDim(true);              // every loop stops before the dim (M8)
         displaySetBacklight(dimPercent());
     } else if (state == ST_DIM && idle <= screenTimeoutMs()) {
         state = ST_ACTIVE;
+        uiDim(false);
         displaySetBacklight(uiBrightnessPercent());
     } else if (state == ST_DIM && idle > screenTimeoutMs() + DIM_MS) {
         sleepUntilWake();
