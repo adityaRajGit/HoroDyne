@@ -208,6 +208,16 @@ void iconWifi(lv_obj_t *p, int x, int y, int s, uint32_t c) {
     uiCircle(p, cx, cy, 5, c, 0);
 }
 
+void iconMouse(lv_obj_t *p, int x, int y, int s, uint32_t c) {
+    int w = s * 64 / 100, h = s * 90 / 100, cx = x + s / 2, top = y + (s - h) / 2;
+    lv_obj_t *body = uiBox(p, cx - w / 2, top, w, h);
+    lv_obj_set_style_radius(body, w / 2, 0);
+    lv_obj_set_style_border_width(body, 3, 0);
+    lv_obj_set_style_border_color(body, lv_color_hex(c), 0);
+    lv_obj_set_style_border_opa(body, LV_OPA_COVER, 0);
+    uiRect(p, cx - 1, top + 6, 3, h * 30 / 100, c, 1);   // the wheel
+}
+
 static void line(lv_obj_t *p, int x, int y, const lv_point_precise_t *pts, uint32_t n, uint32_t c) {
     lv_obj_t *l = lv_line_create(p);
     lv_line_set_points(l, pts, n);

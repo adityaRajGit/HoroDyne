@@ -11,6 +11,7 @@ static const uint8_t REG_CTRL8 = 0x09, REG_STATUS1 = 0x2F;
 
 static SensorQMI8658 imu;
 static bool ok = false;
+static bool mouseMode = false;
 uint16_t imuRestarts = 0;
 
 static bool regRead(uint8_t r, uint8_t &v) {
@@ -40,22 +41,30 @@ static bool startMotion() {
     return mot;
 }
 
+// Stream mode keeps the newest 128 samples (~4 s): the sleeping watch drains it every STEP_POLL_MS.
+static bool startFifo() {
+    return imu.configFifo(SensorQMI8658::FifoMode::STREAM, SensorQMI8658::FifoSamples::SAMPLES_128);
+}
+
 // The chip's own pedometer never counts on this board (four walk tests 2026-10-26, and Waveshare
 // issue #109), so steps are counted in software (svc_activity.cpp) from samples the chip buffers
-// in its FIFO. The any-motion detector runs alongside for raise-to-wake. Configured once, all day.
-bool imuBegin() {
-    pinMode(PIN_IMU_INT, INPUT_PULLUP);
-    if (!imu.begin(Wire, ADDR_IMU, PIN_I2C_SDA, PIN_I2C_SCL)) return false;
+// in its FIFO. The any-motion detector runs alongside for raise-to-wake. Set up at boot and after mouse mode.
+static bool startSteps() {   // on a chip that was just reset
+    imu.disableGyro();   // first: startFifo() switches back on whatever was on
     // Accel-only ODR code 8 = 31.25 Hz; SensorLib's table names that code by its 6DOF rate, 28 Hz.
     bool acc = imu.configAccel(AccelFullScaleRange::FS_4G, 28.0f) && imu.enableAccel();
-    // Stream mode keeps the newest 128 samples (~4 s): the sleeping watch drains it every STEP_POLL_MS.
-    bool fifo = imu.configFifo(SensorQMI8658::FifoMode::STREAM, SensorQMI8658::FifoSamples::SAMPLES_128);
-    imu.disableGyro();
+    bool fifo = startFifo();
     bool mot = startMotion();
     Serial.printf("imu: accel %s, step fifo %s, motion wake %s\n",
                   acc ? "ok" : "FAILED", fifo ? "ok" : "FAILED", mot ? "ok" : "FAILED");
     ok = acc;
     return acc && fifo;
+}
+
+bool imuBegin() {
+    pinMode(PIN_IMU_INT, INPUT_PULLUP);
+    if (!imu.begin(Wire, ADDR_IMU, PIN_I2C_SDA, PIN_I2C_SCL)) return false;   // resets the chip
+    return startSteps();
 }
 
 bool imuReadAccel(float &x, float &y, float &z) {
@@ -98,8 +107,41 @@ void imuDebugPrint() {
                   regs ? "" : " (register read FAILED)");
 }
 
+// Both ways go through a chip reset. Switching the gyroscope on or off under a running accelerometer
+// left it reading +-4 g on every axis until the next restart (2026-12-25).
+static bool resetChip() {
+    if (!imu.reset()) return false;
+    regWrite(REG_CTRL8, 0x80);   // as SensorLib's begin(): its commands wait for this handshake
+    return true;
+}
+
+bool imuMouseMode(bool on) {
+    if (on == mouseMode) return true;
+    if (on) {
+        if (!ok) return false;
+        bool up = resetChip() && imu.disableAccel() && imu.disableGyro()   // configured while both are off
+               && imu.configAccel(AccelFullScaleRange::FS_4G, 28.0f);
+        // 500 dps covers a quick flick of the arm. MODE_3 passes 13 % of the rate: 30 Hz, little lag.
+        up = up && imu.configGyro(GyroFullScaleRange::FS_500_DPS, 224.2f, SensorQMI8658::LpfMode::MODE_3)
+                && imu.enableGyro() && imu.enableAccel();
+        if (up) { mouseMode = true; return true; }
+    }
+    mouseMode = false;
+    bool reset = resetChip();
+    bool steps = startSteps();
+    return reset && steps && !on;
+}
+
+bool imuReadMotion(float dps[3], float g[3]) {
+    GyroscopeData r;
+    if (!mouseMode || !imu.readGyro(r) || !imuReadAccel(g[0], g[1], g[2])) return false;
+    dps[0] = r.dps.x; dps[1] = r.dps.y; dps[2] = r.dps.z;
+    return true;
+}
+
 int imuReadSamples(float *g, int max) {
     if (!ok) return -1;
+    if (mouseMode) return 0;   // nothing for the step counter, and an empty read here is not a jam
     static AccelerometerData d[128];
     int n = imu.readFromFifo(d, 128, nullptr, 0);
     // A read that fails halfway leaves the chip in FIFO read mode (FIFO_CTRL bit 7) with a torn
@@ -112,7 +154,7 @@ int imuReadSamples(float *g, int max) {
         empty = 0;
         imuRestarts++;
         imu.enableAccel();
-        imu.configFifo(SensorQMI8658::FifoMode::STREAM, SensorQMI8658::FifoSamples::SAMPLES_128);
+        startFifo();
         startMotion();   // the FIFO setup just stopped raise-to-wake
     }
     if (n > max) n = max;

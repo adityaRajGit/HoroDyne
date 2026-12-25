@@ -49,6 +49,7 @@ All text in Unica One; content kept ≥ 14 px from the sides; tap targets ≥ 52
 | Activity | 150 px ring to goal, steps, goal, distance (0.75 m/step), 12 two-hour bars |
 | Weather | City header, temperature 72 px, condition, H/L, data age, next 4 time slots |
 | Battery | Percentage 72 px, resting voltage, days left, bar, Low Power toggle |
+| Mouse | LEFT and RIGHT buttons; pairing before that. Has Battery's old place in the app grid. See [its spec](../../bluetooth-mouse.md) |
 | Level | Dial with bubble, X/Y degrees, green within ±1°, screen on 60 s |
 | Settings | 52 px rows: brightness, timeout, raise to wake, 24-hour, time zone, step goal, Wi-Fi setup, weather city, about |
 | Low battery | Shown once at 10 % |

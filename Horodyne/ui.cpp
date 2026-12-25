@@ -104,6 +104,8 @@ void uiGo(ScreenId id, lv_screen_load_anim_t anim) {
         case SCR_WIFI:     curRefresh = buildWifi(s); break;
         case SCR_WIFI_LIST: curRefresh = buildWifiList(s); break;
         case SCR_WIFI_NET: curRefresh = buildWifiNet(s); break;
+        case SCR_MOUSE:    curRefresh = buildMouse(s); break;
+        case SCR_MOUSE_SET: curRefresh = buildMouseSet(s); break;
     }
     if (curRefresh) curRefresh();
     entering = false;
@@ -157,6 +159,9 @@ static void swipe(lv_dir_t d) {
         case SCR_WIFI_NET:
             if (d == LV_DIR_RIGHT) uiGoLater(SCR_WIFI_LIST, LV_SCR_LOAD_ANIM_MOVE_RIGHT);
             break;
+        case SCR_MOUSE_SET:
+            if (d == LV_DIR_RIGHT) uiGoLater(SCR_MOUSE, LV_SCR_LOAD_ANIM_MOVE_RIGHT);
+            break;
         default:
             if (isApp(cur) && d == LV_DIR_RIGHT) uiGoLater(backTarget, LV_SCR_LOAD_ANIM_MOVE_RIGHT);
             else if (isGhSub(cur) && d == LV_DIR_RIGHT) {
@@ -166,6 +171,8 @@ static void swipe(lv_dir_t d) {
             break;
     }
 }
+
+void uiBack() { swipe(LV_DIR_RIGHT); }
 
 static void onGesture(lv_event_t *) {
     lv_indev_t *in = lv_indev_active();
@@ -523,11 +530,11 @@ static void gridIcon(lv_obj_t *s, int cx, int top, ScreenId app, uint32_t color,
     switch (app) {
         case SCR_ACTIVITY: uiRing(ib, -2, -2, 36, 6, 0x000000, 780); break;
         case SCR_WEATHER:  iconSun(ib, 0, 0, 32, 0x000000); break;
-        case SCR_BATTERY:  iconBattery(ib, 0, 0, 32, 0x000000, battery.present ? battery.percent : 100); break;
         case SCR_LEVEL:    iconLevel(ib, 0, 0, 32, 0x000000); break;
         case SCR_TIMER:    uiRing(ib, 0, 0, 32, 5, 0x000000, 700); uiRect(ib, 15, 5, 3, 12, 0x000000, 1); break;
         case SCR_STOPWATCH: iconTimer(ib, 0, 0, 32, 0x000000); break;
         case SCR_GITHUB:   uiGlyph(ib, G_GH, 2, 2, 28, 0x000000); break;
+        case SCR_MOUSE:    iconMouse(ib, 0, 0, 32, 0x000000); break;
         default:           iconGear(ib, 0, 0, 32, 0x000000); break;
     }
     lv_obj_t *l = uiLabel(b, &font_small, COL_TEXT, 0, 0, name);
@@ -537,10 +544,11 @@ static void gridIcon(lv_obj_t *s, int cx, int top, ScreenId app, uint32_t color,
 
 static void gridRefresh() {}
 
+// Two rows of four, all in view. Battery has no icon: it opens from the face and the Smart Stack.
 static RefreshFn buildGrid(lv_obj_t *s) {
     gridIcon(s, 35, 24, SCR_ACTIVITY, COL_ACTIVITY, "ACTIVITY");
     gridIcon(s, 105, 24, SCR_WEATHER, COL_WEATHER, "WEATHER");
-    gridIcon(s, 175, 24, SCR_BATTERY, COL_BATTERY, "BATTERY");
+    gridIcon(s, 175, 24, SCR_MOUSE, COL_MOUSE, "MOUSE");
     gridIcon(s, 245, 24, SCR_LEVEL, COL_LEVEL, "LEVEL");
     gridIcon(s, 35, 128, SCR_TIMER, COL_TIMER, "TIMER");
     gridIcon(s, 105, 128, SCR_STOPWATCH, COL_STOPWATCH, "STOPWATCH");

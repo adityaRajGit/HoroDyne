@@ -15,6 +15,7 @@ struct Settings {
     bool     hasLocation;
     char     ghUser[40];    // GitHub login
     char     ghToken[128];  // read-only token, typed on the setup page
+    uint8_t  mouseHold;     // MouseHold: left wrist, right wrist or in the hand
 };
 
 extern Settings settings;

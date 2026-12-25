@@ -21,6 +21,7 @@ void settingsLoad() {
     strlcpy(settings.city, city.c_str(), sizeof(settings.city));
     strlcpy(settings.ghUser, prefs.getString("ghuser", "").c_str(), sizeof(settings.ghUser));
     strlcpy(settings.ghToken, prefs.getString("ghtoken", "").c_str(), sizeof(settings.ghToken));
+    settings.mouseHold   = prefs.getUChar("mhold", 0);
     prefs.end();
 }
 
@@ -39,6 +40,7 @@ void settingsSave() {
     prefs.putString("city", settings.city);
     prefs.putString("ghuser", settings.ghUser);
     prefs.putString("ghtoken", settings.ghToken);
+    prefs.putUChar("mhold", settings.mouseHold);
     prefs.end();
 }
 

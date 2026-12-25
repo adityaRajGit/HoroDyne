@@ -5,9 +5,10 @@
 
 enum ScreenId : uint8_t {
     SCR_FACE, SCR_STACK, SCR_CONTROL, SCR_GRID,
-    SCR_ACTIVITY, SCR_WEATHER, SCR_BATTERY, SCR_LEVEL, SCR_TIMER, SCR_STOPWATCH, SCR_GITHUB, SCR_SETTINGS, SCR_ABOUT,
+    SCR_ACTIVITY, SCR_WEATHER, SCR_BATTERY, SCR_LEVEL, SCR_TIMER, SCR_STOPWATCH, SCR_GITHUB, SCR_SETTINGS, SCR_MOUSE, SCR_ABOUT,
     SCR_WIFI, SCR_GH_PRS, SCR_GH_PR, SCR_GH_RUNS, SCR_GH_RUN, SCR_GH_COMMITS,   // GitHub sub-screens
-    SCR_WIFI_LIST, SCR_WIFI_NET   // saved and nearby networks; one of them (SCR_WIFI is the phone setup)
+    SCR_WIFI_LIST, SCR_WIFI_NET,  // saved and nearby networks; one of them (SCR_WIFI is the phone setup)
+    SCR_MOUSE_SET                 // the Mouse app's options
 };
 
 // Work the UI asks the main loop to do (it may block, so the UI doesn't).
