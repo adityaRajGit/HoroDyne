@@ -13,6 +13,7 @@ static ScreenId  cur = SCR_FACE;
 static ScreenId  backTarget = SCR_GRID;
 static ScreenId  lastApp = SCR_FACE;      // SCR_FACE = no app used yet
 static ScreenId  wifiFrom = SCR_SETTINGS; // where Wi-Fi setup was opened: swipe right goes back there
+static ScreenId  wifiListFrom = SCR_SETTINGS; // the same for the network list
 uint8_t          uiStackIndex = 0;
 static UiRequest pending = REQ_NONE;
 static bool      syncing = false;
@@ -75,6 +76,7 @@ void uiGo(ScreenId id, lv_screen_load_anim_t anim) {
     curRefresh = nullptr;
     lv_obj_t *s = uiScreen();
     if (id == SCR_WIFI && cur != SCR_WIFI) wifiFrom = cur;
+    if (id == SCR_WIFI_LIST && cur != SCR_WIFI_LIST && cur != SCR_WIFI_NET && cur != SCR_WIFI) wifiListFrom = cur;
     // An arrival plays entry animations; a rebuild of the same screen in place (uiRefresh, a redraw
     // after a tap) doesn't. Stack cards are the same screen id but arrive with a slide.
     entering = enterNext || id != cur || anim != LV_SCR_LOAD_ANIM_NONE;
@@ -100,6 +102,8 @@ void uiGo(ScreenId id, lv_screen_load_anim_t anim) {
         case SCR_SETTINGS: curRefresh = buildSettings(s); break;
         case SCR_ABOUT:    curRefresh = buildAbout(s); break;
         case SCR_WIFI:     curRefresh = buildWifi(s); break;
+        case SCR_WIFI_LIST: curRefresh = buildWifiList(s); break;
+        case SCR_WIFI_NET: curRefresh = buildWifiNet(s); break;
     }
     if (curRefresh) curRefresh();
     entering = false;
@@ -147,6 +151,12 @@ static void swipe(lv_dir_t d) {
         case SCR_WIFI:   // swipe right cancels setup, like back anywhere else
             if (d == LV_DIR_RIGHT) { uiRequest(REQ_PORTAL_CANCEL); uiGoLater(wifiFrom, LV_SCR_LOAD_ANIM_MOVE_RIGHT); }
             break;
+        case SCR_WIFI_LIST:
+            if (d == LV_DIR_RIGHT) uiGoLater(wifiListFrom, LV_SCR_LOAD_ANIM_MOVE_RIGHT);
+            break;
+        case SCR_WIFI_NET:
+            if (d == LV_DIR_RIGHT) uiGoLater(SCR_WIFI_LIST, LV_SCR_LOAD_ANIM_MOVE_RIGHT);
+            break;
         default:
             if (isApp(cur) && d == LV_DIR_RIGHT) uiGoLater(backTarget, LV_SCR_LOAD_ANIM_MOVE_RIGHT);
             else if (isGhSub(cur) && d == LV_DIR_RIGHT) {
@@ -169,7 +179,7 @@ static void onGesture(lv_event_t *) {
 // "Modular": battery pill on top, a ring of ticks for today's steps (orange up to the goal),
 // the hour in orange over the minutes in Valorax, weather pill at the bottom.
 static const int DIAL = 112, TICKS = 40;   // 9 degrees per tick
-static lv_obj_t *fHour, *fMin, *fAmPm, *fSteps, *fBatt, *fWx, *fCiGlyph, *fCi, *fPrGlyph, *fPrs, *fRefresh;
+static lv_obj_t *fHour, *fMin, *fAmPm, *fNoTime, *fSteps, *fBatt, *fWx, *fCiGlyph, *fCi, *fPrGlyph, *fPrs, *fRefresh;
 static lv_obj_t *fDone;   // orange ticks: as many as the share of the goal walked
 
 // The orange ticks for `v` of TICKS (0 hides them; a scale needs at least 2).
@@ -267,6 +277,7 @@ static void faceRefresh() {
     if (valid) snprintf(b, sizeof(b), "%02d", settings.h24 ? t.tm_hour : hour12); else strlcpy(b, "--", sizeof(b));
     faceDigits(fHour, b);
     uiSetText(fAmPm, !valid || settings.h24 ? "" : t.tm_hour < 12 ? "AM" : "PM");
+    uiSetText(fNoTime, valid ? "" : netHasCredentials() ? "NO TIME YET" : "SET UP WI-FI");
     if (valid) snprintf(b, sizeof(b), "%02d", t.tm_min); else strlcpy(b, "--", sizeof(b));
     faceDigits(fMin, b);
 
@@ -340,6 +351,8 @@ static RefreshFn buildFace(lv_obj_t *s) {
     fHour = faceTimeLabel(s, 62, COL_FACE);
     fAmPm = uiLabel(s, &font_vx_num, COL_FACE, 0, 0, "");   // on top of the hour, same right edge, in either font
     lv_obj_align(fAmPm, LV_ALIGN_TOP_RIGHT, -18, 62 - font_vx_num.line_height + font_vx_num.base_line);
+    fNoTime = uiLabel(s, &font_sm_small, COL_GREY, 0, 0, "");   // where AM/PM goes, which is empty then
+    lv_obj_align(fNoTime, LV_ALIGN_TOP_RIGHT, -18, 42);
     fMin = faceTimeLabel(s, 124, COL_TEXT);
 
     // Bottom pill: weather | CI + open PRs, each half its own tap target, refresh button beside it.
@@ -458,7 +471,7 @@ static void ccTap(lv_event_t *e) {
         case CC_TIMEOUT: settingsNextTimeout(); break;
         case CC_RAISE:   settings.raiseToWake = !settings.raiseToWake; settingsSave(); break;
         case CC_LOW:     settings.lowPower = !settings.lowPower; settingsSave(); displaySetBacklight(uiBrightnessPercent()); break;
-        case CC_WIFI:    uiGoLater(SCR_WIFI, LV_SCR_LOAD_ANIM_FADE_IN); uiRequest(REQ_PORTAL_START); return;
+        case CC_WIFI:    uiGoLater(SCR_WIFI_LIST, LV_SCR_LOAD_ANIM_FADE_IN); return;
     }
     uiGoLater(SCR_CONTROL, LV_SCR_LOAD_ANIM_NONE);   // redraw with the new state
 }

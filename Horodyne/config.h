@@ -42,6 +42,8 @@
 #define BACK_TO_FACE_MS   (2UL * 60UL * 1000UL)  // asleep longer than this -> wake on the face
 #define SYNC_EVERY_MS     (6UL * 3600UL * 1000UL)
 #define SYNC_EVERY_LOW_MS (12UL * 3600UL * 1000UL)
+#define NOTIME_RETRY_MS   60000UL                // no time since the restart: retry a failed sync this soon...
+#define NOTIME_RETRIES    5                      // ...this many times, then after 1, 2 and 4 hours
 #define LONG_PRESS_MS     2000UL
 #define DOUBLE_CLICK_MS   300UL
 #define WDT_TIMEOUT_S     90UL                     // longer than the slowest sync, or a slow network reboots the watch

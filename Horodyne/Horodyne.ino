@@ -31,7 +31,7 @@
 #include <esp_task_wdt.h>
 
 enum PowerState : uint8_t { ST_ACTIVE, ST_DIM };
-enum NetJob : uint8_t { NET_NONE, NET_SYNC, NET_GITHUB };
+enum NetJob : uint8_t { NET_NONE, NET_SYNC, NET_GITHUB, NET_SCAN, NET_JOIN };
 
 static PowerState state = ST_ACTIVE;
 static uint32_t   lastInputMs = 0;
@@ -44,6 +44,7 @@ static bool       lowPowerAuto = false;   // the battery turned Low Power Mode o
 static TaskHandle_t  netTask = nullptr;
 static volatile bool netBusy = false;     // the worker owns Wi-Fi until this clears
 static NetJob        netJob = NET_NONE;   // running, or finished and not yet picked up by netFinish()
+static NetJob        netQueued = NET_NONE; // a scan or join waiting for the worker
 
 // ----- helpers -------------------------------------------------------------------
 static uint32_t screenTimeoutMs() {
@@ -57,13 +58,16 @@ static uint8_t dimPercent() {
 
 // Milliseconds until the next sync: 0 = due now, UINT32_MAX = none planned.
 static uint32_t msUntilSync() {
-    if (!batteryRadioOk() || !netHasCredentials()) return UINT32_MAX;   // battery first: the check starts Wi-Fi
+    if (!batteryRadioOk() || !netHasCredentials()) return UINT32_MAX;
     uint32_t last = netLastSyncMs();
     if (last == 0) return 0;
     uint32_t every = settings.lowPower ? SYNC_EVERY_LOW_MS : SYNC_EVERY_MS;
     if (!netLastSyncOk()) {                    // out of range: retry after 1, 2, then 4 hours
         uint8_t fails = netFailCount();
-        uint32_t retry = 3600000UL << (fails > 3 ? 2 : fails ? fails - 1 : 0);
+        bool noTime = !clockValid();           // after a restart: no clock at all until a sync works
+        if (noTime && fails > NOTIME_RETRIES) fails -= NOTIME_RETRIES;
+        uint32_t retry = noTime && netFailCount() <= NOTIME_RETRIES ? NOTIME_RETRY_MS
+                                                                   : 3600000UL << (fails > 3 ? 2 : fails ? fails - 1 : 0);
         if (retry < every) every = retry;
     }
     uint32_t since = millis() - last;
@@ -99,7 +103,12 @@ static void netWorker(void *) {
     for (;;) {
         ulTaskNotifyTake(pdTRUE, portMAX_DELAY);
         esp_task_wdt_add(NULL);
-        if (netJob == NET_GITHUB) netGithubSync(); else netSync();
+        switch (netJob) {
+            case NET_GITHUB: netGithubSync(); break;
+            case NET_SCAN:   netScan(); break;
+            case NET_JOIN:   netJoin(); break;
+            default:         netSync(); break;
+        }
         esp_task_wdt_delete(NULL);
         netBusy = false;
     }
@@ -118,6 +127,7 @@ static bool netStart(NetJob job) {
 static void netFinish() {
     if (netBusy || netJob == NET_NONE) return;
     if (netJob == NET_GITHUB) ghApply();
+    netApply();
     netJob = NET_NONE;
     uiSetSyncing(false);
     activityUpdate();
@@ -372,12 +382,13 @@ void setup() {
         bootWait(1500 - (millis() - splashAt));
     }
 
+    netBegin();                   // before the face: it says whether Wi-Fi is set up
     uiBegin();
     lv_timer_handler();
     lv_refr_now(NULL);
 
     xTaskCreatePinnedToCore(netWorker, "net", 16384, NULL, 1, &netTask, 0);
-    if (batteryRadioOk() && netHasCredentials()) netStart(NET_SYNC);   // battery first: the check starts Wi-Fi
+    if (batteryRadioOk() && netHasCredentials()) netStart(NET_SYNC);
     lastInputMs = millis();
 }
 
@@ -401,7 +412,15 @@ void loop() {
     switch (uiTakeRequest()) {
         case REQ_SYNC:          netStart(NET_SYNC); break;
         case REQ_GH_SYNC:       if (netStart(NET_GITHUB)) uiRefresh(); break;
+        case REQ_WIFI_SCAN:     if (netQueued == NET_NONE && netScanState() != SCAN_BUSY) { netScanPrepare(); netQueued = NET_SCAN; } break;
+        case REQ_WIFI_JOIN:     // the user chose a network: goes before a scan that hasn't started
+            if (netQueued == NET_SCAN) netScanCancel();
+            netQueued = NET_JOIN;
+            break;
         case REQ_PORTAL_START:
+            if (netQueued == NET_SCAN) netScanCancel();
+            if (netQueued == NET_JOIN) netJoinCancel();
+            netQueued = NET_NONE;
             // ponytail: holds the loop until the job ends (seconds); the portal needs Wi-Fi to itself.
             while (netBusy) { esp_task_wdt_reset(); delay(50); }
             netFinish();
@@ -411,6 +430,8 @@ void loop() {
         case REQ_POWEROFF:      displaySleep(); stepsSave(true); powerOff(); break;
         default: break;
     }
+    // Never during phone setup: a job would switch HORODYNE-SETUP off.
+    if (netQueued != NET_NONE && uiCurrent() != SCR_WIFI && netStart(netQueued)) { netQueued = NET_NONE; uiRefresh(); }
     if (uiCurrent() == SCR_WIFI) {
         int r = netPortalProcess();
         if (r != 0) uiPortalDone(r > 0);
@@ -442,7 +463,7 @@ void loop() {
     if (took > 50) Serial.printf("lag: loop %lu ms on screen %d\n", (unsigned long)took, (int)uiCurrent());
 
     // Screen timeout.
-    bool keepOn = uiPowerSheetOpen() || uiCurrent() == SCR_WIFI || cdRinging();
+    bool keepOn = uiPowerSheetOpen() || uiCurrent() == SCR_WIFI || netJoinState() == JOIN_BUSY || cdRinging();
     uint32_t idle = millis() - lastInputMs;   // not now: lastInputMs can be newer than the start of this pass
     if (keepOn) idle = 0;
     if (state == ST_ACTIVE && idle > screenTimeoutMs()) {

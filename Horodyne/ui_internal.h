@@ -37,6 +37,8 @@ void      uiDots(lv_obj_t *label, int w);   // one line cut with dots: without a
 lv_obj_t *uiCircle(lv_obj_t *parent, int cx, int cy, int d, uint32_t color, int border);  // border 0 = filled
 lv_obj_t *uiRect(lv_obj_t *parent, int x, int y, int w, int h, uint32_t color, int radius);
 lv_obj_t *uiRing(lv_obj_t *parent, int x, int y, int d, int width, uint32_t color, int permille);
+// Rounded button at the bottom of an app screen with a centered label; returns the label.
+lv_obj_t *pill(lv_obj_t *s, int x, int w, const char *text, uint32_t color, lv_event_cb_t cb, void *data);
 void      uiHeader(lv_obj_t *scr, const char *title, uint32_t color);  // title left, time right
 lv_obj_t *uiSwitch(lv_obj_t *parent, int x, int y, bool on);
 void      uiSetSwitch(lv_obj_t *sw, bool on);
@@ -67,6 +69,7 @@ void      uiSetText(lv_obj_t *label, const char *text);   // skips the redraw wh
 void uiGo(ScreenId id, lv_screen_load_anim_t anim);      // only from outside LVGL events
 void uiGoLater(ScreenId id, lv_screen_load_anim_t anim); // safe inside event callbacks
 void uiRequest(UiRequest r);
+bool uiEntering();   // a builder is running for a real arrival, not a rebuild in place
 extern uint8_t uiStackIndex;
 
 // ----- app screens (ui_apps.cpp). Each builder returns a refresh function. -----
@@ -85,7 +88,9 @@ RefreshFn buildGhRuns(lv_obj_t *scr);
 RefreshFn buildGhRun(lv_obj_t *scr);
 RefreshFn buildGhCommits(lv_obj_t *scr);
 RefreshFn buildSettings(lv_obj_t *scr);
-RefreshFn buildWifi(lv_obj_t *scr);
+RefreshFn buildWifi(lv_obj_t *scr);       // phone setup
+RefreshFn buildWifiList(lv_obj_t *scr);   // ui_wifi.cpp
+RefreshFn buildWifiNet(lv_obj_t *scr);
 void      appsLeaving();     // stops the fast refresh timer of Level, Timer and Stopwatch
 
 // ----- formatting shared by several screens ---------------------------------

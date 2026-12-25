@@ -5,6 +5,7 @@
 #include "svc_settings.h"
 #include "svc_activity.h"
 #include "svc_net.h"
+#include "svc_wifi_store.h"
 #include "hal_battery.h"
 #include "hal_display.h"
 #include "hal_imu.h"
@@ -201,8 +202,7 @@ void appsLeaving() {
     wAge = nullptr;
 }
 
-// Rounded button with a centered label; returns the label.
-static lv_obj_t *pill(lv_obj_t *s, int x, int w, const char *text, uint32_t color, lv_event_cb_t cb, void *data) {
+lv_obj_t *pill(lv_obj_t *s, int x, int w, const char *text, uint32_t color, lv_event_cb_t cb, void *data) {
     lv_obj_t *b = uiButton(s, x, 172, w, 52, cb, data);
     lv_obj_set_style_bg_color(b, lv_color_hex(color), 0);
     lv_obj_set_style_bg_opa(b, LV_OPA_COVER, 0);
@@ -325,7 +325,7 @@ RefreshFn buildStopwatch(lv_obj_t *s) {
 enum RowId : uint8_t { R_BRIGHT, R_TIMEOUT, R_RAISE, R_H24, R_TZ, R_GOAL, R_WIFI, R_CITY, R_CLOCK, R_ABOUT, R_COUNT };
 static const char *ROW_NAMES[R_COUNT] = {
     "BRIGHTNESS", "SCREEN TIMEOUT", "RAISE TO WAKE", "24-HOUR TIME", "TIME ZONE",
-    "STEP GOAL", "WI-FI SETUP", "WEATHER CITY", "CLOCK CHIP", "ABOUT"
+    "STEP GOAL", "WI-FI", "WEATHER CITY", "CLOCK CHIP", "ABOUT"
 };
 static lv_obj_t *rowValue[R_COUNT];
 static lv_obj_t *rowSwitch[R_COUNT];
@@ -342,7 +342,7 @@ static void settingsRefresh() {
             case R_TIMEOUT: snprintf(b, sizeof(b), "%u S >", settings.timeoutS); break;
             case R_TZ:      snprintf(b, sizeof(b), "%s >", TZ_LIST[settings.tzIndex < TZ_COUNT ? settings.tzIndex : 0].label); break;
             case R_GOAL:    { char g[12]; fmtThousands(g, sizeof(g), settings.stepGoal); snprintf(b, sizeof(b), "%s >", g); } break;
-            case R_WIFI:    strlcpy(b, netHasCredentials() ? "SAVED >" : "SET UP >", sizeof(b)); break;
+            case R_WIFI:    if (netHasCredentials()) snprintf(b, sizeof(b), "%u SAVED >", wifiStoreCount()); else strlcpy(b, "SET UP >", sizeof(b)); break;
             case R_CITY:    snprintf(b, sizeof(b), "%s >", settings.city[0] ? settings.city : "NOT SET"); break;
             case R_CLOCK:   strlcpy(b, clockRtcOk() ? "OK" : "NOT WORKING", sizeof(b)); break;
             default:        strlcpy(b, VERSION_TEXT " >", sizeof(b)); break;
@@ -359,7 +359,7 @@ static void rowTap(lv_event_t *e) {
         case R_H24:     settings.h24 = !settings.h24; settingsSave(); break;
         case R_TZ:      clockNextTz(); break;
         case R_GOAL:    settingsNextStepGoal(); break;
-        case R_WIFI:
+        case R_WIFI:    uiGoLater(SCR_WIFI_LIST, LV_SCR_LOAD_ANIM_FADE_IN); return;
         case R_CITY:    uiGoLater(SCR_WIFI, LV_SCR_LOAD_ANIM_FADE_IN); uiRequest(REQ_PORTAL_START); return;
         case R_ABOUT:   uiOpenApp(SCR_ABOUT, SCR_SETTINGS); return;
         default:        return;
@@ -455,7 +455,7 @@ RefreshFn buildWifi(lv_obj_t *s) {
         { &font_small, COL_GREY, 52,  "ON YOUR PHONE, JOIN THE NETWORK" },
         { &font_label, COL_TEXT, 76,  "HORODYNE-SETUP" },
         { &font_small, COL_GREY, 116, "THEN PICK YOUR WI-FI" },
-        { &font_small, COL_GREY, 136, "AND TYPE YOUR CITY" },
+        { &font_small, COL_GREY, 136, "OR JUST TYPE YOUR CITY" },
     };
     for (auto &ln : lines) {
         lv_obj_t *l = uiLabel(s, ln.f, ln.c, 0, 0, ln.t);

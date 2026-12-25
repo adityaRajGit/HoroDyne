@@ -6,11 +6,12 @@
 enum ScreenId : uint8_t {
     SCR_FACE, SCR_STACK, SCR_CONTROL, SCR_GRID,
     SCR_ACTIVITY, SCR_WEATHER, SCR_BATTERY, SCR_LEVEL, SCR_TIMER, SCR_STOPWATCH, SCR_GITHUB, SCR_SETTINGS, SCR_ABOUT,
-    SCR_WIFI, SCR_GH_PRS, SCR_GH_PR, SCR_GH_RUNS, SCR_GH_RUN, SCR_GH_COMMITS   // GitHub sub-screens
+    SCR_WIFI, SCR_GH_PRS, SCR_GH_PR, SCR_GH_RUNS, SCR_GH_RUN, SCR_GH_COMMITS,   // GitHub sub-screens
+    SCR_WIFI_LIST, SCR_WIFI_NET   // saved and nearby networks; one of them (SCR_WIFI is the phone setup)
 };
 
 // Work the UI asks the main loop to do (it may block, so the UI doesn't).
-enum UiRequest : uint8_t { REQ_NONE, REQ_SYNC, REQ_GH_SYNC, REQ_PORTAL_START, REQ_PORTAL_CANCEL, REQ_POWEROFF };
+enum UiRequest : uint8_t { REQ_NONE, REQ_SYNC, REQ_GH_SYNC, REQ_PORTAL_START, REQ_PORTAL_CANCEL, REQ_WIFI_SCAN, REQ_WIFI_JOIN, REQ_POWEROFF };
 
 // Startup (B1): the ring of ticks and the name while the rest boots. animate = false shows the
 // static splash (Low Power Mode, low battery). uiBootOutro() slides the ring into the face's dial;
