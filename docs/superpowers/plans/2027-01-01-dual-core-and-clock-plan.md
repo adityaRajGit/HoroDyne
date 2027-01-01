@@ -2,7 +2,7 @@
 
 Spec: [dual-core and clock design](../specs/2027-01-01-dual-core-and-clock-design.md)
 
-**Progress (2027-01-01, build 55):** Phase 0 is done except the current readings and the checks that need a hand on the screen.
+**Progress (2027-01-01, build 62):** Phase 0 is done except the current readings and the checks that need a hand on the screen. Phase 1's sending fix is in; two-core drawing and `-O2` missed their gates and are out.
 
 Six phases. Each ends the same way:
 
@@ -28,25 +28,27 @@ No visible change.
 - [x] README: add `cpu`, `fps <MHz>` and `clk` to the serial command table.
 - [x] **Baseline without touching the watch** (numbers in spec §2, §3 and §8): `fps` at all three clocks, `cpu` on the still face and during a sync, and the lowest free RAM after a sync, a GitHub attempt and `mcycle 20`.
 - [ ] **Baseline by hand:** `cpu` over 10 s of continuous swiping, of Stopwatch and of Level.
-- [ ] **GitHub certificates:** add ISRG Root X1 and X2 to `gh_ca.h` (spec §9), then repeat the RAM reading after a successful fetch.
+- [x] **GitHub certificates:** add ISRG Root X1 and X2 to `gh_ca.h` (spec §9). *A fetch works on build 58.*
+- [x] Repeat the RAM reading after a successful fetch, on the one-core build. *60 KB at the lowest.*
 - [ ] **With a USB meter, battery unplugged:** current for the still face at 80 and 160 MHz, and while swiping. Use a phone charger for the sleep reading, because the watch doesn't really sleep on a computer's USB.
 
 **Gate:** `clk 1000` finishes with no hang, no screen noise and no reboot. *Passed on build 55: 1,000 changes in 69 s, 0 failed, no reboot. Screen noise still has to be checked by eye.*
 
 ## Phase 1: send while drawing, then draw with both cores
 
-- [ ] `hal_display.cpp`, `flushCb`: swap the bytes with `lv_draw_rgb565_swap()` and push as `swap565_t`, so the band goes out by DMA (spec §5.1). Refuse to start with a single draw buffer. Measure on its own: `fps` should show sending near 0 and about 47 ms at 160 MHz. Check colours on every screen.
-- [ ] `horodyne_lvconf/src/lv_conf.h`: `LV_USE_OS LV_OS_FREERTOS` and `LV_DRAW_SW_DRAW_UNIT_CNT 2`. Rebuild `horodyne_lvconf.zip` to match. This recompiles all of LVGL, so the first build is slow.
-- [ ] Measure `fps` at all three clocks, and `cpu` while swiping. Both cores should be busy.
-- [ ] Print the drawing threads' unused stack in `cpu`, and trim `LV_DRAW_THREAD_STACK_SIZE` with at least 2 KB to spare.
-- [ ] **Separately, try `-O2`** instead of `-Os` (`--build-property compiler.optimization_flags=-O2` in `build.sh`). Keep it if a full-screen redraw gets at least 10 % faster and the firmware stays under 2.5 MB.
+- [x] `hal_display.cpp`: draw in `LV_COLOR_FORMAT_RGB565_SWAPPED` and push as `swap565_t`, so the band goes out by DMA (spec §5.1). Refuse to start with a single draw buffer. *Sending 0.5 ms, 45.8 ms at 160 MHz.*
+- [ ] Check colours on every screen.
+- [x] *Tried and taken out.* `horodyne_lvconf/src/lv_conf.h`: `LV_USE_OS LV_OS_FREERTOS` and `LV_DRAW_SW_DRAW_UNIT_CNT 2`. Rebuild `horodyne_lvconf.zip` to match. This recompiles all of LVGL, so the first build is slow.
+- [x] Measure two-core drawing with `fps` (spec §5.1).
+- [x] **Separately, try `-O2`** instead of `-Os` (`--build-property compiler.optimization_flags=-O2` in `build.sh`). Keep it if a full-screen redraw gets at least 10 % faster and the firmware stays under 2.5 MB. *4 % faster, so not kept.*
 - [ ] Visit every screen and swipe fast for 10 minutes, including during a sync and a GitHub fetch.
 
 **Gate:**
 - full-screen redraw at 160 MHz ≤ 40 ms
-- two cores at least 1.25× faster than one core with the sending fix, or take the two-core part out
-- at least 40 KB of internal RAM free at the lowest point
-- `mcycle 20` shows no memory loss
+  *Missed: 45.8 ms, and 36.0 ms at 240 MHz.*
+- two cores at least 1.25× faster than one core with the sending fix, or take the two-core part out. *1.07× at best, so it is out.*
+- at least 40 KB of internal RAM free at the lowest point. *Met: 60 KB.*
+- `mcycle 20` shows no memory loss. *Met.*
 
 ## Phase 2: clock control
 

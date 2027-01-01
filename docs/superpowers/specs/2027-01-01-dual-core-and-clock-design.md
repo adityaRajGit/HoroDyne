@@ -1,6 +1,6 @@
 # Two-core drawing and clock control — design spec
 
-Date: 2027-01-01 · Status: Phase 0 built (build 55) and measured, apart from currents and hands-on checks · Plan: [dual-core and clock plan](../plans/2027-01-01-dual-core-and-clock-plan.md) · Related: [animations](2026-11-12-animations-design.md), [raise to wake](2026-11-11-raise-to-wake-design.md), [step counting](2026-11-11-step-counting-design.md)
+Date: 2027-01-01 · Status: Phase 0 built and measured, apart from currents and hands-on checks. Phase 1: the sending fix is built; two-core drawing and `-O2` were measured and dropped (§5.1) · Plan: [dual-core and clock plan](../plans/2027-01-01-dual-core-and-clock-plan.md) · Related: [animations](2026-11-12-animations-design.md), [raise to wake](2026-11-11-raise-to-wake-design.md), [step counting](2026-11-11-step-counting-design.md)
 
 ## 1. Goal
 
@@ -28,7 +28,7 @@ Measured on the watch on 2027-01-01 with the `cpu` command (build 55, 160 MHz, U
 
 So the spare capacity is one whole core and a third of the clock range. **The scarce resource is internal RAM.**
 
-The GitHub attempt failed at the certificate check (§9), so a successful fetch may go lower than 69 KB.
+That GitHub attempt failed at the certificate check (§9). With a fetch that works, the lowest is 60 KB (build 62).
 
 ## 3. Why animation is slow today
 
@@ -57,9 +57,9 @@ It was a lock problem, not a hardware limit. **`powerClock()` now releases the b
 
 ### 5.1 Send while drawing, then draw with both cores
 
-**First, stop waiting for the screen.** Swap the bytes in the draw buffer with LVGL's own `lv_draw_rgb565_swap()`, then pass it to LovyanGFX as `swap565_t`, which goes out by DMA without conversion. The CPU can then draw the next band while the last one is sent. This needs no extra RAM and only touches `flushCb`. Both draw buffers must exist: with a single buffer it would draw over pixels still being sent.
+**First, stop waiting for the screen.** LVGL draws directly in the panel's byte order (`LV_COLOR_FORMAT_RGB565_SWAPPED`), and the band goes to LovyanGFX as `swap565_t`, which goes out by DMA without conversion. The CPU can then draw the next band while the last one is sent. This needs no extra RAM and only touches `hal_display.cpp`. Swapping each band with `lv_draw_rgb565_swap()` also worked, but cost 7.8 ms a frame. Both draw buffers must exist: with a single buffer it would draw over pixels still being sent.
 
-**Then draw with two cores.** LVGL gets two drawing threads. The loop task still owns every LVGL call and sleeps while the threads draw.
+**Then draw with two cores (tried and dropped, see the results below).** LVGL gets two drawing threads. The loop task still owns every LVGL call and sleeps while the threads draw.
 
 | `lv_conf.h` | Today | New |
 |---|---|---|
@@ -72,13 +72,19 @@ It was a lock problem, not a hardware limit. **`powerClock()` now releases the b
 - **Wi-Fi and Bluetooth keep priority.** Their tasks run above the drawing threads, which run above the sync worker.
 - **The rule "only the loop task touches LVGL" doesn't change.**
 
-Only the first row is measured. The two-core row assumes 85 % of the drawing splits across cores; its slower end assumes waiting for flash doesn't improve at all. **Phase 1 replaces the estimates.**
+**Measured in Phase 1** (builds 55 to 60; every row after the first includes the sending fix):
 
-| Full-screen redraw | 80 MHz | 160 MHz | 240 MHz |
-|---|---|---|---|
-| **Today (measured)** | **94.7 ms** | **59.4 ms** | **48.8 ms** |
-| Sending while drawing | about 76 ms | about 47 ms | about 37 ms |
-| And two cores | 47–53 ms | 29–35 ms (29–34 fps) | 22–28 ms (36–45 fps) |
+| Full-screen redraw | 80 MHz | 160 MHz | 240 MHz | |
+|---|---|---|---|---|
+| Before | 94.7 ms | 59.4 ms | 48.8 ms | |
+| **Sending while drawing** | **75.8 ms** | **45.8 ms** | **36.0 ms** | **kept** |
+| Same, compiled with `-O2` | 71.5 ms | 44.0 ms | 35.0 ms | dropped: 4 % faster at 160 MHz for 167 KB more firmware |
+| Two cores, LVGL's defaults (2 tiles, threads above the loop task) | not measured | 83–86 ms | 67.9 ms | slower |
+| Two cores, 2 tiles, threads level with the loop task | not measured | 62.9 ms | not measured | slower |
+| Two cores, 3 tiles, same priority | not measured | 106.0 ms | not measured | slower |
+| Two cores, 1 tile, same priority (best found) | not measured | 42.8 ms | not measured | dropped: 1.07× faster, the gate was 1.25× |
+
+Cutting a band into tiles makes LVGL go through the screen's objects once per tile, on one core. That is probably most of a frame, so the second core has little left to do.
 
 ### 5.2 Fast only when something moves
 
@@ -135,6 +141,7 @@ Chip energy per day with the screen on, using the animations spec's typical day 
 | Two cores, faster, no clock drop | 160, idle | 240, two cores | 14.7 | +0.6 |
 | **This design** | **80, idle** | **240, two cores** | **12.0** | **−2.1** |
 | This design, boost capped at 160 | 80, idle | 160, two cores | 11.6 | −2.4 |
+| **Without two-core drawing (after Phase 1)** | **80, idle** | **240, one core** | **11.7** | **−2.4** |
 
 What follows:
 
@@ -150,7 +157,7 @@ Battery life has never been measured (README, Known issues), so Phase 0 measures
 | Risk | Guard |
 |---|---|
 | Not enough internal RAM for a GitHub fetch or Bluetooth | Gate: at least 40 KB free at the lowest point after a sync, a GitHub fetch and `mcycle 20`. Otherwise trim the stacks, or don't ship it |
-| A clock change hangs the watch again | C1 and C2. `clk 1000` passed on build 55; repeat it after Phase 1 |
+| A clock change hangs the watch again | C1 and C2. `clk 1000` passed on build 55 and again on build 60, with the sending fix |
 | The two-core gain is small, because both cores share one flash cache | Gate: two-core drawing must be at least 1.25× faster than one core with the sending fix, or it is dropped. The sending fix and clock control still go ahead |
 | Higher current peaks reset a weak battery | No 240 MHz at or below 20 % battery; no boost during radio jobs |
 | Drawing bugs that only show with two threads | Visit every screen, plus 10 minutes of fast swiping, with the watchdog on |
@@ -158,21 +165,22 @@ Battery life has never been measured (README, Known issues), so Phase 0 measures
 
 ## 8. Acceptance
 
-| Check | Today | Target |
-|---|---|---|
-| Full-screen redraw, 160 MHz (`fps 160`) | 59.4 ms | ≤ 40 ms |
-| Full-screen redraw, 240 MHz (`fps 240`) | 48.8 ms | ≤ 30 ms |
-| Steps dial, 160 MHz | 20.1 ms | ≤ 15 ms |
-| Lowest free internal RAM, after a sync, a GitHub fetch and `mcycle 20` | 69 KB (GitHub attempt failed) | ≥ 40 KB |
-| Current, face still, screen on | not measured | lower than today |
-| `lag:` lines while swiping during a sync | not measured | none |
-| Steps, raise to wake, alarm, Mouse app | work | unchanged |
+| Check | Before | Target | After Phase 1 |
+|---|---|---|---|
+| Full-screen redraw, 160 MHz (`fps 160`) | 59.4 ms | ≤ 40 ms | 45.8 ms, **missed** |
+| Full-screen redraw, 240 MHz (`fps 240`) | 48.8 ms | ≤ 30 ms | 36.0 ms, **missed** |
+| Steps dial, 160 MHz | 20.1 ms | ≤ 15 ms | 17.2 ms, **missed** (13.1 ms at 240 MHz) |
+| Lowest free internal RAM, after a sync, a GitHub fetch and `mcycle 20` | 69 KB (GitHub attempt failed) | ≥ 40 KB | 60 KB, met |
+| Current, face still, screen on | not measured | lower than today | |
+| `lag:` lines while swiping during a sync | not measured | none | |
+| Steps, raise to wake, alarm, Mouse app | work | unchanged | |
 
 ## 9. Open questions
 
 - The real currents: screen on and still, animating, and asleep.
 - Whether 240 MHz looks better than 160 MHz with two cores. If not, cap the boost at 160 and keep the battery.
 - Whether a clock change is visible on the backlight. It takes 0.16 ms at most.
-- **GitHub fetches fail, and did before this work.** `api.github.com`'s current certificate, issued on 26 December 2026, comes from Let's Encrypt, and `gh_ca.h` only trusts USERTrust, Sectigo and DigiCert. Adding ISRG Root X1 and X2 should fix it. The RAM gate needs a working fetch.
-- On a computer's USB the watch can slip into real light sleep, where it stops answering until touched. Seen once after the baseline run. Probably one missed USB check in `powerLightSleep()`; not confirmed.
+- **GitHub fetches failed before this work; fixed.** `api.github.com`'s current certificate comes from Let's Encrypt, which `gh_ca.h` didn't trust. With ISRG Root X1 and X2 added, a fetch works.
+- **The USB serial link sometimes goes silent while the watch keeps running.** Seen three times, cause unknown. The third time the watch kept working on screen and never restarted (1,809 s of uptime), and unplugging the cable and plugging it back in brought the log back.
+- The check for a computer on USB does miss now and then (seen once, 8 ms, while joining Wi-Fi). With the screen off, one miss used to put the watch into real light sleep. It now has to miss for 5 s.
 - Later: whether the chip's low-power coprocessor could read the step sensor, so the main cores sleep through it. It would need its own toolchain and a software I2C driver.
