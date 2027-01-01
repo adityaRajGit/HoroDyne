@@ -30,6 +30,7 @@
 #include "build_info.h"
 #include <Preferences.h>
 #include <esp_task_wdt.h>
+#include <esp_heap_caps.h>
 
 enum PowerState : uint8_t { ST_ACTIVE, ST_DIM };
 enum NetJob : uint8_t { NET_NONE, NET_SYNC, NET_GITHUB, NET_SCAN, NET_JOIN };
@@ -301,6 +302,61 @@ static void stepsRestore() {
     p.end();
 }
 
+// Serial "cpu": how busy each core and task was since the last "cpu" (the counters wrap after 71
+// minutes, so ask more often than that), and the memory left.
+static void cpuDebugPrint() {
+    static const int MAX_TASKS = 24;
+    static struct { TaskHandle_t task; uint32_t us; } last[MAX_TASKS];
+    static int      lastN = 0;
+    static uint32_t lastUs = 0;
+    UBaseType_t room = uxTaskGetNumberOfTasks() + 4;
+    TaskStatus_t *t = (TaskStatus_t *)malloc(room * sizeof(TaskStatus_t));
+    if (!t) return;
+    uint32_t nowUs = 0;
+    int n = uxTaskGetSystemState(t, room, &nowUs);
+    uint32_t span = nowUs - lastUs;
+    float idle[2] = { 0, 0 };
+    for (int i = 0; i < n; i++) {
+        uint32_t used = t[i].ulRunTimeCounter;
+        for (int k = 0; k < lastN; k++) if (last[k].task == t[i].xHandle) { used -= last[k].us; break; }
+        float pct = span ? 100.0f * used / span : 0;
+        bool isIdle = false;
+        for (int c = 0; c < 2; c++) if (t[i].xHandle == xTaskGetIdleTaskHandleForCore(c)) { idle[c] = pct; isIdle = true; }
+        if (isIdle || pct < 0.05f) continue;
+        Serial.printf("cpu:   %-16s %5.1f %%, %u bytes of stack never used\n", t[i].pcTaskName, pct, (unsigned)t[i].usStackHighWaterMark);
+        delay(5);   // the USB buffer is small, and a full one drops lines
+    }
+    Serial.printf("cpu: %lu MHz, core 0 %.1f %%, core 1 %.1f %% busy over %.1f s, last clock change %lu us\n",
+                  (unsigned long)getCpuFrequencyMhz(), 100 - idle[0], 100 - idle[1], span / 1e6f, (unsigned long)powerClockUs());
+    delay(5);
+    Serial.printf("cpu: internal memory %u free, largest block %u, lowest ever %u; PSRAM %u of %u free\n",
+                  (unsigned)heap_caps_get_free_size(MALLOC_CAP_INTERNAL), (unsigned)heap_caps_get_largest_free_block(MALLOC_CAP_INTERNAL),
+                  (unsigned)heap_caps_get_minimum_free_size(MALLOC_CAP_INTERNAL),
+                  (unsigned)heap_caps_get_free_size(MALLOC_CAP_SPIRAM), (unsigned)heap_caps_get_total_size(MALLOC_CAP_SPIRAM));
+    lastN = n < MAX_TASKS ? n : MAX_TASKS;
+    for (int i = 0; i < lastN; i++) { last[i].task = t[i].xHandle; last[i].us = t[i].ulRunTimeCounter; }
+    lastUs = nowUs;
+    free(t);
+}
+
+// Serial "clk <n>": n clock changes, 80 -> 160 -> 240 MHz and round again, with a full redraw after
+// each so the next one always comes right behind a frame. Holds the loop: about 70 ms a change.
+static void clockStress(int n) {
+    static const uint16_t speeds[] = { 80, 160, 240 };
+    uint32_t was = getCpuFrequencyMhz(), failed = 0, worst = 0, t0 = millis();
+    for (int i = 0; i < n; i++) {
+        if (!powerClock(speeds[i % 3]) || getCpuFrequencyMhz() != speeds[i % 3]) failed++;
+        if (powerClockUs() > worst) worst = powerClockUs();
+        lv_obj_invalidate(lv_screen_active());
+        lv_refr_now(NULL);
+        esp_task_wdt_reset();
+        if (i % 100 == 99) Serial.printf("clk: %d changes, %lu failed\n", i + 1, (unsigned long)failed);
+    }
+    powerClock(was);
+    Serial.printf("clk: done, %d changes in %lu ms, %lu failed, slowest change %lu us\n", n,
+                  (unsigned long)(millis() - t0), (unsigned long)failed, (unsigned long)worst);
+}
+
 // Over USB: "gh <login> <token>" stores the GitHub details in NVS, "ghsync" fetches now.
 // The token is never printed, and lives in NVS rather than in the firmware image.
 void serialCommand(const char *line) {
@@ -312,21 +368,29 @@ void serialCommand(const char *line) {
     int mhz = 0;
     if (!strcmp(line, "fps") || sscanf(line, "fps %d", &mhz) == 1) {
         uint32_t was = getCpuFrequencyMhz();
-        if (mhz && !setCpuFrequencyMhz(mhz)) { Serial.printf("fps: can't run at %d MHz\n", mhz); return; }
+        if (mhz && !powerClock(mhz)) { Serial.printf("fps: can't run at %d MHz\n", mhz); return; }
         lv_obj_t *scr = lv_screen_active();
         lv_refr_now(NULL);
-        uint32_t t0 = micros();
+        uint32_t s0 = displaySendUs(), t0 = micros();
         for (int i = 0; i < 20; i++) { lv_obj_invalidate(scr); lv_refr_now(NULL); }
-        uint32_t full = (micros() - t0) / 20;
+        uint32_t full = (micros() - t0) / 20, send = (displaySendUs() - s0) / 20;
         lv_area_t dial = { 16, 60, 16 + 111, 60 + 111 };
         t0 = micros();
         for (int i = 0; i < 20; i++) { lv_obj_invalidate_area(scr, &dial); lv_refr_now(NULL); }
         uint32_t part = (micros() - t0) / 20;
-        Serial.printf("fps: %lu MHz, full screen %lu.%lu ms (%lu fps), dial %lu.%lu ms (%lu fps)\n",
+        Serial.printf("fps: %lu MHz, full screen %lu.%lu ms (%lu fps, sending %lu.%lu ms), dial %lu.%lu ms (%lu fps)\n",
                       (unsigned long)getCpuFrequencyMhz(), (unsigned long)(full / 1000), (unsigned long)(full % 1000 / 100),
-                      (unsigned long)(1000000 / full), (unsigned long)(part / 1000), (unsigned long)(part % 1000 / 100),
+                      (unsigned long)(1000000 / full), (unsigned long)(send / 1000), (unsigned long)(send % 1000 / 100),
+                      (unsigned long)(part / 1000), (unsigned long)(part % 1000 / 100),
                       (unsigned long)(1000000 / part));
-        if (mhz) setCpuFrequencyMhz(was);
+        if (mhz) powerClock(was);
+        return;
+    }
+    if (!strcmp(line, "cpu")) { cpuDebugPrint(); return; }
+    int changes = 0;
+    if (sscanf(line, "clk %d", &changes) == 1) {   // a sync or Bluetooth needs a steady clock
+        if (netBusy || mouseOn()) Serial.println("clk: the radio is on, try again in a moment");
+        else clockStress(changes);
         return;
     }
     if (!strcmp(line, "ui")) {   // drawing cost since the last "ui" (animations spec §8)

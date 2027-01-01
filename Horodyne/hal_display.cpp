@@ -102,10 +102,8 @@ static void touchCb(lv_indev_t *, lv_indev_data_t *data) {
 // ----- LVGL -----------------------------------------------------------------
 static const uint32_t BUF_LINES = 40;
 
-// DMA: LVGL renders the next band into the other buffer while this one is sent.
-// pushImageDMA waits for the previous transfer first, so a buffer is never reused mid-send.
 // ----- Drawing cost (serial "ui", spec §8) -------------------------------------
-static uint32_t statFrames = 0, statUs = 0, refrStartUs = 0;
+static uint32_t statFrames = 0, statUs = 0, refrStartUs = 0, sendUs = 0;
 static uint64_t statPx = 0;
 static bool     flushedThisCycle = false;
 
@@ -117,14 +115,21 @@ static void refrReadyCb(lv_event_t *) {
 }
 
 void displayStats(uint32_t &frames, uint64_t &px, uint32_t &us) { frames = statFrames; px = statPx; us = statUs; }
+uint32_t displaySendUs() { return sendUs; }
 void displayStatsReset() { statFrames = 0; statPx = 0; statUs = 0; }
 
+// DMA: LVGL renders the next band into the other buffer while this one is sent. pushImageDMA waits
+// for the previous transfer first, so with two buffers none is drawn into mid-send.
+// LVGL draws in the panel's byte order (RGB565_SWAPPED). In the usual order LovyanGFX converts the
+// pixels in small pieces and waits for each to go out: 14 ms of a full-screen redraw.
 static void flushCb(lv_display_t *disp, const lv_area_t *area, uint8_t *px) {
     uint32_t w = lv_area_get_width(area), h = lv_area_get_height(area);
     statPx += (uint64_t)w * h;
     flushedThisCycle = true;
+    uint32_t t0 = micros();
     if (tft.getStartCount() == 0) tft.startWrite();   // keep the SPI bus between bands
-    tft.pushImageDMA(area->x1, area->y1, w, h, (const lgfx::rgb565_t *)px);
+    tft.pushImageDMA(area->x1, area->y1, w, h, (const lgfx::swap565_t *)px);
+    sendUs += micros() - t0;
     lv_display_flush_ready(disp);
 }
 
@@ -140,10 +145,11 @@ void displayBegin() {
     lv_tick_set_cb([]() -> uint32_t { return (uint32_t)millis(); });
 
     lv_display_t *disp = lv_display_create(SCREEN_W, SCREEN_H);
+    lv_display_set_color_format(disp, LV_COLOR_FORMAT_RGB565_SWAPPED);   // before the buffers
     size_t bytes = SCREEN_W * BUF_LINES * 2;
     void *b1 = heap_caps_malloc(bytes, MALLOC_CAP_DMA | MALLOC_CAP_INTERNAL);
     void *b2 = heap_caps_malloc(bytes, MALLOC_CAP_DMA | MALLOC_CAP_INTERNAL);
-    if (!b1) { Serial.println("display: no memory for the draw buffer"); delay(100); ESP.restart(); }
+    if (!b1 || !b2) { Serial.println("display: no memory for the draw buffers"); delay(100); ESP.restart(); }
     lv_display_set_buffers(disp, b1, b2, bytes, LV_DISPLAY_RENDER_MODE_PARTIAL);
     lv_display_set_flush_cb(disp, flushCb);
     lv_display_add_event_cb(disp, refrStartCb, LV_EVENT_REFR_START, NULL);
@@ -158,8 +164,13 @@ void displaySetBacklight(uint8_t percent) {
     tft.setBrightness((uint16_t)percent * 255 / 100);
 }
 
+// flushCb keeps the bus open between frames, which holds the Arduino core's SPI mutex.
+void displayReleaseBus() {
+    while (tft.getStartCount()) tft.endWrite();   // finishes the last DMA
+}
+
 void displaySleep() {
-    while (tft.getStartCount()) tft.endWrite();   // finishes the last DMA, releases the bus
+    displayReleaseBus();
     tft.setBrightness(0);
     tft.sleep();
 }
