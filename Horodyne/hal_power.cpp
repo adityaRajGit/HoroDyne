@@ -60,7 +60,18 @@ bool powerClock(uint32_t mhz) {
 
 uint32_t powerClockUs() { return clockUs; }
 
+// Is a computer on the USB port? One check can miss it, and light sleep then cuts USB off, so every
+// later check misses too. Believe it has gone only after 5 s without it.
+static bool usbHostHere() {
+    static uint32_t seenMs = 0;
+    static bool seen = false;
+    if (usb_serial_jtag_is_connected()) { seenMs = millis(); seen = true; }
+    else if (seen && millis() - seenMs >= 5000) seen = false;
+    return seen;
+}
+
 PwrEvent powerPoll() {
+    usbHostHere();   // keeps the time it was last seen fresh while the screen is on
     uint32_t now = millis();
     bool down = powerKeyDown();
 
@@ -96,7 +107,7 @@ WakeReason powerLightSleep(uint64_t timerUs, bool imuWake, bool stayAwake) {
 
     // On a computer's USB, or while debugging: same wake rules, but polled, so USB stays
     // connected for uploads and the serial log. Battery life doesn't matter on USB power.
-    if (stayAwake || DEBUG_NO_SLEEP || usb_serial_jtag_is_connected()) {
+    if (stayAwake || DEBUG_NO_SLEEP || usbHostHere()) {
         uint32_t t0 = millis();
         while (true) {
             if (powerKeyDown()) { swallowPress(); return WAKE_PWR; }
@@ -105,7 +116,7 @@ WakeReason powerLightSleep(uint64_t timerUs, bool imuWake, bool stayAwake) {
             uint64_t elapsedUs = (uint64_t)(millis() - t0) * 1000ULL;
             if (timerUs && elapsedUs >= timerUs) return WAKE_TIMER;
             batterySerialPoll();
-            if (!stayAwake && !DEBUG_NO_SLEEP && !usb_serial_jtag_is_connected()) {   // unplugged: really sleep
+            if (!stayAwake && !DEBUG_NO_SLEEP && !usbHostHere()) {   // unplugged: really sleep
                 if (timerUs) timerUs -= elapsedUs;
                 break;
             }
