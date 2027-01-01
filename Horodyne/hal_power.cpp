@@ -1,6 +1,7 @@
 #include "hal_power.h"
 #include "config.h"
 #include "hal_battery.h"   // the 'b' serial command while polling on USB
+#include "hal_display.h"   // displayReleaseBus()
 #include <esp_sleep.h>
 #include <driver/gpio.h>
 #include <driver/usb_serial_jtag.h>
@@ -41,6 +42,23 @@ void buzzerSet(bool on) {
         gpio_hold_en((gpio_num_t)PIN_BUZZER);
     }
 }
+
+// The only way to change the clock once the display runs. setCpuFrequencyMhz() waits for the SPI
+// mutex, which an open display bus holds: called directly it hangs until the watchdog reboots.
+// Below 80 MHz the peripheral clock drops too, and SPI, I2C and the backlight with it.
+static uint32_t clockUs = 0;
+
+bool powerClock(uint32_t mhz) {
+    if (mhz == getCpuFrequencyMhz()) return true;
+    if (mhz < 80) return false;
+    displayReleaseBus();
+    uint32_t t0 = micros();
+    bool ok = setCpuFrequencyMhz(mhz);
+    clockUs = micros() - t0;
+    return ok;
+}
+
+uint32_t powerClockUs() { return clockUs; }
 
 PwrEvent powerPoll() {
     uint32_t now = millis();

@@ -242,6 +242,9 @@ Serial runs at 115200 baud. Boot lines start with `horodyne:`, `imu:`, `rtc:` an
 | `b` | Prints the on-battery voltage log: a reading every 10 minutes, for about 24 hours |
 | `s` | Prints step counter statistics |
 | `ui` | Prints the drawing cost since the last `ui`: frames, pixels sent, full-screen equivalents (FSE) and render time, then resets. Used to check animations against [their budget](docs/superpowers/specs/2026-11-12-animations-design.md) |
+| `fps [MHz]` | Prints how fast the current screen redraws, at the current or a given clock (80, 160 or 240), then restores the clock |
+| `cpu` | Prints how busy each core and task was since the last `cpu`, and the free memory |
+| `clk <n>` | Changes the clock n times with a redraw after each, to check that nothing hangs. Holds the watch for about 70 ms per change |
 | `mouse` | Prints the Bluetooth mouse's state and free memory |
 | `mcycle <n>` | Switches the Bluetooth mouse on and off n times (20 if left out) and prints free memory after each, to catch leaks. Also reads the motion sensor during and after |
 | `ghsync` | Fetches GitHub data now |

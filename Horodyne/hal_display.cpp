@@ -105,7 +105,7 @@ static const uint32_t BUF_LINES = 40;
 // DMA: LVGL renders the next band into the other buffer while this one is sent.
 // pushImageDMA waits for the previous transfer first, so a buffer is never reused mid-send.
 // ----- Drawing cost (serial "ui", spec §8) -------------------------------------
-static uint32_t statFrames = 0, statUs = 0, refrStartUs = 0;
+static uint32_t statFrames = 0, statUs = 0, refrStartUs = 0, sendUs = 0;
 static uint64_t statPx = 0;
 static bool     flushedThisCycle = false;
 
@@ -117,14 +117,17 @@ static void refrReadyCb(lv_event_t *) {
 }
 
 void displayStats(uint32_t &frames, uint64_t &px, uint32_t &us) { frames = statFrames; px = statPx; us = statUs; }
+uint32_t displaySendUs() { return sendUs; }
 void displayStatsReset() { statFrames = 0; statPx = 0; statUs = 0; }
 
 static void flushCb(lv_display_t *disp, const lv_area_t *area, uint8_t *px) {
     uint32_t w = lv_area_get_width(area), h = lv_area_get_height(area);
     statPx += (uint64_t)w * h;
     flushedThisCycle = true;
+    uint32_t t0 = micros();
     if (tft.getStartCount() == 0) tft.startWrite();   // keep the SPI bus between bands
     tft.pushImageDMA(area->x1, area->y1, w, h, (const lgfx::rgb565_t *)px);
+    sendUs += micros() - t0;
     lv_display_flush_ready(disp);
 }
 
@@ -158,8 +161,13 @@ void displaySetBacklight(uint8_t percent) {
     tft.setBrightness((uint16_t)percent * 255 / 100);
 }
 
+// flushCb keeps the bus open between frames, which holds the Arduino core's SPI mutex.
+void displayReleaseBus() {
+    while (tft.getStartCount()) tft.endWrite();   // finishes the last DMA
+}
+
 void displaySleep() {
-    while (tft.getStartCount()) tft.endWrite();   // finishes the last DMA, releases the bus
+    displayReleaseBus();
     tft.setBrightness(0);
     tft.sleep();
 }
